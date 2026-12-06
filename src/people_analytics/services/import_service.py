@@ -58,6 +58,7 @@ from people_analytics.services.file_reader import (
     load_content,
     parse_content,
 )
+from people_analytics.services.metrics_service import store_metrics
 from people_analytics.services.validation_service import (
     LOSSY_EFFECTS,
     Effect,
@@ -450,6 +451,9 @@ class ImportService:
         session.flush()
         self._insert(session, log, submissions, events, is_demo=data.dataset_type
                      is DatasetType.DEMO)
+        # Same transaction: a stored questionnaire always has its indices (TZ §19, scenario 1).
+        calculated = store_metrics(session, session.scalars(
+            select(Submission.id).where(Submission.import_id == log.id)).all())
 
         successful = len(submissions) + len(events)
         failed = data.rows_with(Effect.REJECTS_ROW)
@@ -461,6 +465,7 @@ class ImportService:
             "skipped_rows": skipped, "replaced_rows": len(replaced), "replaced": replaced,
             "sheets": data.sheet_rows, "issues": count_codes(data.issues),
             "new_teams": check.new_teams, "new_surveys": check.new_surveys,
+            "calculated_submissions": calculated,
             "reimport": any(i.code == ALREADY_IMPORTED for i in check.issues),
         }
         self._audit(session, principal, log,
