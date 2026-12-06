@@ -3,7 +3,7 @@
 > Цей файл — єдине джерело актуального стану проєкту для нового чату.
 > Його оновлюють **в кінці кожного етапу** і комітять разом з етапом.
 
-**Останнє оновлення:** 2026-12-06 · **Поточний стан:** етап 1 завершено · **Наступний:** етап 2
+**Останнє оновлення:** 2026-12-06 · **Поточний стан:** етап 2 завершено · **Наступний:** етап 3
 
 ---
 
@@ -48,8 +48,8 @@
 |---|---|---|
 | 0 | Оточення: uv, Python 3.12, залежності, `.gitignore`, `.env.example` | ✅ готово |
 | 1 | Методика й дані: `config/methodology/v1.yaml`, `methodology.py`, шаблон Excel, генератор DEMO-даних, тести | ✅ готово |
-| 2 | БД (SQLAlchemy + Alembic) і безпека (bcrypt, HMAC, Principal, access_control, аудит) | ⏭ наступний |
-| 3 | Імпорт: parse → validate → preview → дублікати → транзакційний commit | — |
+| 2 | БД (SQLAlchemy + Alembic) і безпека (bcrypt, HMAC, Principal, access_control, аудит) | ✅ готово |
+| 3 | Імпорт: parse → validate → preview → дублікати → транзакційний commit | ⏭ наступний |
 | 4 | Аналітичне ядро: метрики, ризики, фактори, динаміка, суперечності | — |
 | 5 | UI Gradio з логіном і вкладками за ролями | — |
 | 6 | PDF-звіти (ReportLab + DejaVu Sans) | — |
@@ -63,12 +63,14 @@ MVP — етапи 0–6.
 
 ```
 pyproject.toml, uv.lock, .gitignore, .env.example   # з етапу 0 (стек, ruff line 100, pytest)
+alembic.ini                       # CLI Alembic (URL береться з settings, не з ini)
 config/methodology/v1.yaml        # методика v1: шкали, метадані блоку 1, 43 питання, індекси,
                                   # рівні ризику, problem_threshold, динаміка, 15 факторів,
                                   # index_factor_map, список припущень A1–A11
 src/people_analytics/
   settings.py                     # Settings (pydantic-settings, PA_*), get_settings();
-                                  # шляхи data/{database,imports,exports,backups,models}, methodology_path
+                                  # шляхи data/{database,imports,exports,backups,models}, methodology_path,
+                                  # database_path, identity_database_path, demo_*_password
   methodology.py                  # load_methodology / parse_methodology / get_methodology (кеш);
                                   # валідація (MethodologyError зі списком усіх помилок);
                                   # Methodology.encode / encode_choices / choice_factors /
@@ -78,7 +80,28 @@ src/people_analytics/
                                   # DATE_PRECISION, RETRO_OUTCOMES, TERMINATION_TYPES, ключі «Інфо»
   demo/synthetic.py               # DemoGenerator → DemoDataset; build_workbook (шаблон або DEMO);
                                   # write_template, write_demo; CLI main()
-tests/test_smoke.py, test_methodology.py, test_synthetic.py   # 69 тестів, покриття 91 %
+  db/base.py                      # Base / IdentityBase (окремі metadata), naming convention, utcnow,
+                                  # str_enum (VARCHAR + CHECK), enum-и: Role, MetricStatus, DatePrecision,
+                                  # EventSource, EventOutcome, TerminationType, ModelStatus, ImportStatus,
+                                  # DatasetType, InitiativeStatus, Recommendation*, FlagSeverity
+  db/models.py                    # 19 таблиць аналітичної БД + IdentityMap (identity.db)
+  db/session.py                   # create_db_engine (PRAGMA foreign_keys=ON), init_database → Database
+                                  # (обидві БД, alembic upgrade head), session_scope, upgrade_database
+  db/repositories.py              # UserRepository, TeamRepository (list_visible), MethodologyRepository
+                                  # (register, незмінність версії), IdentityRepository (VIEW_IDENTITY + аудит)
+  db/seed.py                      # seed_demo / CLI: методика v1, 6 DEMO-команд, hr/manager/admin_demo
+  db/migrations/                  # env.py, script.py.mako, versions/0001_initial_schema.py
+  security/pseudonymization.py    # Pseudonymizer (HMAC-SHA256 → "E-" + 20 hex), InsecureSecretError,
+                                  # get_pseudonymizer(settings, demo=...)
+  security/auth.py                # hash_password / verify_password (bcrypt, 8 символів…72 байти),
+                                  # authenticate → Principal | None, load_principal, make_gradio_auth
+  security/access_control.py      # Permission, ROLE_PERMISSIONS, Principal, require / requires /
+                                  # require_team / visible_team_ids / restrict_team_filter,
+                                  # anonymity_guard / is_suppressed / SuppressedResult / count_respondents
+  security/audit.py               # AuditAction, record / record_for, sanitize_details
+tests/conftest.py                 # settings/db/session у tmp_path, fast_hash (bcrypt rounds=4)
+tests/test_smoke.py, test_methodology.py, test_synthetic.py, test_db.py, test_permissions.py
+                                  # 142 тести, покриття 95 %
 docs/TZ.md, docs/PLAN.md, HANDOFF.md
 ```
 
@@ -92,6 +115,31 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Книга Excel:** аркуші `Відповіді`, `Ретроспективні події`, `Звільнення`, `Довідник`, `Інфо`. Заголовки — коди (`employee_id`, `B2_Q1`…), описи — на «Довіднику» і в коментарях до заголовків. Множинний вибір (B7_Q4) — одна клітинка з варіантами через `; ` (приймається і `,`). На «Інфо» ключ `dataset_type` = `DEMO` / `TEMPLATE` / `REAL`.
 - **DEMO-файл** (`uv run python -m people_analytics.demo.synthetic` → `data/imports/DEMO_survey_v1_seed42.xlsx` і `template_survey_v1.xlsx`): 3 хвилі (2026-03-16, 06-15, 09-14), ~133 респонденти на хвилю, 177 унікальних працівників, 6 команд («Юридичний відділ» = 4 особи), 39 звільнень, 27 нових, 6 переведень, 3.2 % пропусків, 52 ретроспективні події. Навмисно закладені аномалії для імпорту й перевірок (кількість — на аркуші «Інфо», ключі `anomaly_*`): 3× «не думав звільнятися» + активний пошук, 2× «прийняв рішення піти» + B7_Q2 = 5, 1× той самий працівник і опитування з іншою командою (дублікат), 1× дата звільнення раніше дати події.
 
+### Ключові рішення етапу 2
+
+- **Модель даних** (`db/models.py`): `users`, `teams`, `user_teams`, `employees`, `methodology_versions`, `questions`, `surveys`, `import_logs`, `submissions`, `survey_responses`, `attrition_events`, `consistency_flags`, `employee_metrics`, `model_versions`, `predictions`, `text_classifications`, `hr_initiatives`, `recommendations`, `audit_log`; в `identity.db` — `identity_map`.
+  - Первинні ключі — цілі `id`; зовнішні коди окремо: `Employee.pseudonymous_id`, `Survey.code` (= `survey_id` з Excel), `Team.name`, `Question.code` (= `B2_Q1`, унікальний у межах версії методики).
+  - `Submission`: UNIQUE(employee_id, survey_id), `team_id_snapshot` + `position/job_level/tenure_years_snapshot`, решта метаданих блоку 1 — JSON `context`.
+  - `SurveyResponse`: `numeric_value` (сире 1–5), `score` (0–100, CHECK), `answer_category` (код single choice), `choices` (JSON кодів multi choice), `text_value`. **Пропущена відповідь — це відсутність рядка**, а не 0. UNIQUE(submission_id, question_id).
+  - `AttritionEvent` зберігає і ретроспективні події (`source_type=retrospective`), і фактичні звільнення з аркуша «Звільнення» (`source_type=hris`, `outcome=left`, `actual_termination_date`, `termination_type`).
+  - `EmployeeMetric`: CHECK «`value IS NULL` тоді й лише тоді, коли `status='insufficient'`», `0 ≤ value ≤ 100`, `n_total ≥ n_valid`; UNIQUE(submission_id, metric_name, calculation_version); є `item_set_hash`; `data_completeness` — властивість.
+  - Enum-и зберігаються значеннями у VARCHAR з CHECK; невідоме значення відхиляється ще в SQLAlchemy.
+- **Міграції:** `init_database()` сама робить `alembic upgrade head` для аналітичної БД і `create_all` для `identity.db`. Нову міграцію створюйте так: `uv run alembic revision --autogenerate -m "..."`. Тест `test_migration_matches_models` падає, якщо моделі змінили без міграції.
+- **Методика в БД:** `MethodologyRepository.register()` ідемпотентний. Якщо під тим самим номером версії зберегти інший вміст (інший `item_set_hash`), буде помилка: змінена методика = нова версія. `index_hashes` зберігає хеш кожного індексу, `Question.domains` — індекси, до яких входить питання.
+- **Права ролей** (`ROLE_PERMISSIONS`):
+  - HR: усі аналітичні права (організація, команди, індивідуальні дані, тексти, прогнози, рекомендації, ініціативи), імпорт, звіти, `MANAGE_MODELS`;
+  - Manager: лише `VIEW_TEAM_AGGREGATES`, `VIEW_RECOMMENDATIONS`, `VIEW_INITIATIVES`, `GENERATE_REPORTS` і лише для своїх команд (`user_teams`);
+  - Admin: `MANAGE_USERS`, `MANAGE_SETTINGS`, `MANAGE_BACKUPS`, `MANAGE_MODELS`, `VIEW_AUDIT_LOG`. Доступу до відповідей і командної аналітики немає;
+  - `VIEW_IDENTITY` не дає жодна роль, лише `User.extra_permissions`.
+- **Анонімність:** `anonymity_guard(n, value | callable, min_size=None, total=None)`.
+  - `n` — кількість **унікальних** респондентів **після** фільтрів (`count_respondents`).
+  - Якщо задано `total`, придушується й підгрупа, у якої доповнення `0 < total − n < min_size`: інакше малу групу можна отримати відніманням.
+  - `SuppressedResult` не містить точного n. Guard застосовується до всіх ролей однаково.
+- **Псевдонімізація:** `Pseudonymizer.pseudonymize(id)` = `"E-" + HMAC-SHA256(secret, NFC(strip(id)))[:20 hex]`; `1042.0` і `"1042"` дають одне значення. Секрет `change-me`, порожній або коротший за 32 символи → `InsecureSecretError`, якщо не передано `demo=True` / `allow_insecure=True`.
+- **Вхід:** `make_gradio_auth(session_factory)` → callable для `launch(auth=...)`. Кожна спроба записується в `AuditLog`. Для невідомого логіна введене ім'я **не** записується (туди часто випадково вводять пароль). Неактивний користувач не входить. У обробниках Gradio `load_principal(session, request.username)`.
+- **Аудит:** `sanitize_details` прибирає ключі з `password/secret/token/key/hash/text/answer/comment/response/full_name/пароль` і обрізає рядки до 200 символів. Відкриті відповіді та ПІБ у журнал не потрапляють.
+- **Демо-користувачі:** `uv run python -m people_analytics.db.seed`. `manager_demo` → «Маркетинг» і «Юридичний відділ» (4 особи — для перевірки придушення). Паролі беруться з `PA_DEMO_*_PASSWORD` або генеруються й друкуються один раз. Наявних користувачів сід не чіпає (`--reset-passwords` — щоб змінити).
+
 ## 6. Погоджені рішення
 
 - **Дані:** реальних поки немає. Робимо шаблон Excel і генератор DEMO-даних. Реальний файл пізніше підключимо через `config/column_mapping.yaml`.
@@ -100,35 +148,42 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Оточення:** uv + Python 3.12.
 - **LLM:** лише локальна open-source модель через Ollama, опційна й вимкнена за замовчуванням (`NullProvider`). У модель передаються тільки агреговані знеособлені дані. Хмарні frontier-моделі з реальними анкетами не використовуються (ТЗ §16.5).
 
-## 7. Етап 2 — що зробити (критерії готовності)
+## 7. Етап 3 — що зробити (критерії готовності)
 
-Деталі — `docs/PLAN.md` §2–3 і §7, вимоги — ТЗ §15, §16.
+Деталі — `docs/PLAN.md` §7 п. 3, вимоги — ТЗ §4.1, §6.1–6.2, §16.6, §20.1. Сервіси кладемо в `src/people_analytics/services/` (`import_service.py`, `validation_service.py`).
 
-1. **Моделі SQLAlchemy 2.0** (`src/people_analytics/db/{base.py, models.py, session.py, repositories.py}`) за PLAN §3:
-   - `Employee`, `Team`, `User` (role, password_hash, M2M `user_teams`), `Survey` (methodology_version), `MethodologyVersion` (version, yaml_snapshot, item_set_hash);
-   - `Question`, `Submission` (employee_id, survey_id, **team_id_snapshot**, submitted_at, import_id; UNIQUE(employee_id, survey_id));
-   - `SurveyResponse` у довгому форматі (submission_id, question_id, numeric_value, text_value, answer_category);
-   - `AttritionEvent` (event_date + event_date_precision, source_type, outcome, actual_termination_date; дати події, відповіді й звільнення окремо);
-   - `EmployeeMetric` (value | NULL, status ok/insufficient/unreliable, n_valid/n_total, calculation_version), `Prediction`, `ModelVersion`, `TextClassification`, `ConsistencyFlag`, `HRInitiative`, `Recommendation`, `ImportLog`, `AuditLog` (без паролів і текстів відповідей);
-   - `IdentityMap` — в окремому файлі `identity.db`.
-2. **Alembic** (`src/people_analytics/db/migrations/`): початкова міграція; створення БД у `settings.database_dir`.
-3. **Безпека** (`src/people_analytics/security/`):
-   - `pseudonymization.py` — HMAC-SHA256 із `PA_PSEUDONYM_SECRET` (не простий хеш ПІБ, ТЗ §16.2); відмова працювати з секретом `change-me` поза DEMO/тестами;
-   - `auth.py` — bcrypt-хешування, перевірка пароля, callable для Gradio `auth=`;
-   - `access_control.py` — `Principal` (user_id, role, team_ids, permissions), `Permission`, `require()`, `PermissionDenied`, `anonymity_guard` (n < `min_group_size` → `SuppressedResult`); права ролей HR / Manager / Admin за ТЗ §1.3, §16.3; `VIEW_IDENTITY` адміну автоматично не дається;
-   - `audit.py` — запис дій в `AuditLog`.
-4. **Сід демо-користувачів** (`hr_demo`, `manager_demo`, `admin_demo`) з паролями з `.env` або згенерованими й показаними один раз. Не комітити паролі.
-5. **Тести** `tests/test_permissions.py` (і за потреби `test_db.py`):
-   - менеджер не отримує індивідуальних даних (`PermissionDenied`);
-   - менеджер бачить лише свої команди;
-   - guard придушує групи < 5, у тому числі після фільтрації;
-   - адмін без `VIEW_IDENTITY` не читає `IdentityMap`;
-   - HMAC стабільний для того самого секрету і різний для різних секретів;
-   - bcrypt-хеш не дорівнює паролю, перевірка проходить і не проходить;
-   - UNIQUE(employee_id, survey_id) спрацьовує;
-   - в `AuditLog` немає паролів.
+1. **Читання файлу** (`.xlsx` через openpyxl `read_only=True`, без макросів; `.xls` — xlrd; `.csv` — опційно):
+   - перевірка розширення **і** фактичного формату за magic bytes (`PK` / OLE);
+   - ліміт `settings.max_upload_mb`;
+   - файл копіюється лише в `settings.imports_dir` під згенерованим іменем, довільних шляхів немає;
+   - SHA-256 файлу зберігається в `ImportLog.file_sha256`.
+2. **Валідація** за `data_schema` і методикою (`Methodology.encode` / `encode_choices`):
+   - критичні та некритичні помилки (ТЗ §4.1.2); кожна має рядок, колонку, значення, опис і пораду;
+   - відсутні або зайві колонки, типи, дати, шкали, порожні рядки, некоректні символи;
+   - DEMO / REAL — з аркуша «Інфо» (`dataset_type`); перевірка `methodology_version` і `item_set_hash` файлу проти БД;
+   - **звіт про помилки** експортується в Excel або CSV.
+3. **Preview**: до commit у БД нічого не пишеться. Показуються кількість рядків, помилки, дублікати й суперечності.
+4. **Дублікати** (ТЗ §4.1.3): ключ — працівник + `survey_id` + дата. Політики `cancel` / `skip` / `replace`; `replace` — лише з явним підтвердженням і з записом у журнал (`ImportLog.details` + `AuditLog`). Повторний імпорт того самого файлу (за SHA-256) без підтвердження — критична помилка.
+5. **Commit в одній транзакції**:
+   - `Team` (нормалізація назв), `Employee`, `Survey`, `Submission` (з `team_id_snapshot`), `SurveyResponse` (порожні відповіді не пишемо), `AttritionEvent` (ретро + звільнення);
+   - `ConsistencyFlag` для суперечностей ТЗ §6.2 (у DEMO закладені: 3× «не думав» + активний пошук, 2× «вирішив піти» + B7_Q2 = 5, 1× різні команди в одному опитуванні, 1× звільнення раніше події). Відповіді не змінюються;
+   - `ImportLog` (статус, лічильники) і `AuditLog` (`IMPORT`);
+   - будь-яка помилка → rollback, БД не пошкоджено.
+6. **Права:** імпорт лише з `Permission.IMPORT_DATA` (HR). Менеджер і адмін отримують `PermissionDenied`.
+7. **Тести** `tests/test_import.py` (ТЗ §20.1):
+   - коректний файл (DEMO з генератора), порожній файл, файл без обов'язкових колонок, неправильні типи;
+   - дублікати (усі три політики), пропуски, неправильні дати, некоректні шкальні значення;
+   - великий файл (ліміт розміру), повторний імпорт;
+   - підроблене розширення (не той magic);
+   - rollback при помилці посеред commit.
 
-Імпорт Excel у БД — це етап 3, а не 2.
+**Відкрите питання до етапу 3 (спитати користувача до написання імпорту, ТЗ §25.2):**
+
+- **B1.** Колонка `employee_id` у шаблоні названа «Псевдонімізований ID». Варіанти:
+  - (а) зберігати її як є в `Employee.pseudonymous_id`;
+  - (б) додатково пропускати через `Pseudonymizer` (HMAC). Тоді навіть табельні номери з HR-системи в БД не потраплять, але для REAL-даних знадобиться надійний `PA_PSEUDONYM_SECRET`, а зміна секрету «розірве» історію.
+
+  Пропозиція — (б): для DEMO із `demo=True`, для REAL з обов'язковим секретом.
 
 ### Припущення (позначені в `v1.yaml` → `assumptions`; A1 підтверджено, решта відкриті й потребують підтвердження до етапу 4)
 
@@ -145,3 +200,6 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 
 - **Етап 0**: ініціалізовано оточення. Чернетку етапу 1, створену до рішення працювати поетапно, видалено з репозиторію, щоб етап 1 почався з чистого аркуша.
 - **Етап 1** (гілка `stage-1-methodology`): методика v1, налаштування, кодування відповідей, схема книги Excel, шаблон і генератор DEMO-даних, 69 тестів (покриття 91 %), ruff без зауважень. Перевірено повільний перший імпорт (див. розділ 3). Відхилення від плану: `min_valid_ratio` 0.66 замість 0.67 — користувач погодив (A1 у розділі 7).
+- **Етап 2** (гілка `stage-2-db-security`): моделі SQLAlchemy (19 таблиць + `identity_map` в окремому `identity.db`), Alembic з початковою міграцією `0001`, псевдонімізація HMAC, bcrypt-логін і callable для Gradio, `Principal` / права ролей / guard анонімності, аудит із санітизацією, сід демо-користувачів. 142 тести (73 нові), покриття 95 %, ruff без зауважень. Вручну перевірено: `python -m people_analytics.db.seed` (створення та повторний запуск), `alembic current` / `check` / `downgrade base` → `upgrade head`.
+  - Доповнення до плану: guard придушує і підгрупу з малим доповненням (захист від віднімання); `MANAGE_MODELS` мають HR і Admin; `SuppressedResult` не показує точний n.
+  - Ці рішення ще треба підтвердити в користувача.
