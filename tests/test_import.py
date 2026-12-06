@@ -30,6 +30,7 @@ from people_analytics.db.models import (
     AuditLog,
     ConsistencyFlag,
     Employee,
+    EmployeeMetric,
     ImportLog,
     MethodologyVersion,
     Question,
@@ -879,3 +880,34 @@ def test_copy_is_kept_for_configured_days_then_purged(db, hr, settings, upload, 
     assert list(keep.imports_dir.iterdir()) == [own_file]
     with db.session_factory() as s:
         assert s.get(ImportLog, result.import_id).stored_path is None
+
+
+# --------------------------------------------------------------------------- metrics (stage 4)
+
+
+def test_replaced_answers_are_recalculated(service, hr, db, upload, methodology):
+    def task_values():
+        with db.session_factory() as s:
+            return s.scalars(select(EmployeeMetric.value).where(
+                EmployeeMetric.metric_name == "task")).all()
+
+    run(service, hr, upload(make_book(methodology, [make_row(methodology)]), "one.xlsx"))
+    assert task_values() == [75]
+    changed = make_row(methodology, **dict.fromkeys(["B2_Q1", "B2_Q2", "B2_Q3", "B2_Q4", "B2_Q5"],
+                                                    1))
+    run(service, hr, upload(make_book(methodology, [changed]), "two.xlsx"),
+        policy=DuplicatePolicy.REPLACE, confirm_replace=True)
+    assert task_values() == [0]
+
+
+def test_failed_calculation_rolls_the_import_back(service, hr, db, upload, methodology,
+                                                  monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(imp, "store_metrics", fail)
+    preview = service.preview(hr, upload(make_book(methodology, [make_row(methodology)])))
+    with pytest.raises(imp.ImportFailedError):
+        service.commit(hr, preview)
+    after = counts(db)
+    assert after["submissions"] == after["employees"] == after["survey_responses"] == 0
