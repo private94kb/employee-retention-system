@@ -24,3 +24,13 @@ uv run python -m people_analytics.demo.synthetic --template-only
 ```
 
 DEMO-файл містить **синтетичні** дані (позначка DEMO в імені файлу, на аркуші «Інфо» і у властивостях книги). Це не реальні працівники.
+
+## База даних і демо-користувачі
+
+```powershell
+uv run python -m people_analytics.db.seed                  # створити БД + hr_demo / manager_demo / admin_demo
+uv run python -m people_analytics.db.seed --reset-passwords
+uv run alembic upgrade head                                # міграції вручну (застосунок робить це сам)
+```
+
+Аналітична БД — `data/database/people_analytics.db` (лише псевдонімізовані дані), таблиця відповідності ID ↔ особа — окремий файл `data/database/identity.db`. Паролі демо-користувачів задаються в `.env` (`PA_DEMO_*_PASSWORD`) або генеруються й показуються один раз.

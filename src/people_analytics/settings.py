@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     min_group_size: int = Field(default=5, ge=2)
     max_upload_mb: int = Field(default=20, ge=1)
 
+    # Passwords for the demo users created by ``python -m people_analytics.db.seed``.
+    # Empty → a random password is generated and shown once.
+    demo_hr_password: SecretStr | None = None
+    demo_manager_password: SecretStr | None = None
+    demo_admin_password: SecretStr | None = None
+
     llm_provider: str = "none"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = ""
@@ -56,6 +62,16 @@ class Settings(BaseSettings):
     @property
     def models_dir(self) -> Path:
         return self._under_data("models")
+
+    @property
+    def database_path(self) -> Path:
+        """Analytical database (pseudonymised data only)."""
+        return self.database_dir / "people_analytics.db"
+
+    @property
+    def identity_database_path(self) -> Path:
+        """Separate database with the pseudonym ↔ person mapping (TZ §16.2)."""
+        return self.database_dir / "identity.db"
 
     @property
     def methodology_path(self) -> Path:
