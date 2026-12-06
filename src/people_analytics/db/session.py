@@ -33,7 +33,8 @@ def _enable_sqlite_pragmas(dbapi_connection, _record) -> None:
 
 def create_db_engine(url: str) -> Engine:
     """SQLAlchemy engine; for SQLite foreign keys are enforced on every connection."""
-    engine = create_engine(url)
+    # hide_parameters: SQL errors must not carry answers into tracebacks and logs (TZ §17.2).
+    engine = create_engine(url, hide_parameters=True)
     if engine.dialect.name == "sqlite":
         event.listen(engine, "connect", _enable_sqlite_pragmas)
     return engine

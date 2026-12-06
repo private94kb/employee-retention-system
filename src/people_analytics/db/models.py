@@ -303,6 +303,9 @@ class AttritionEvent(Base):
     termination_type: Mapped[TerminationType | None] = mapped_column(
         str_enum(TerminationType, "termination_type")
     )
+    # Open answers of the retrospective sheet; never logged.
+    final_decision_factor: Mapped[str | None] = mapped_column(Text)
+    situation_changed: Mapped[str | None] = mapped_column(Text)
     survey_id: Mapped[int | None] = mapped_column(ForeignKey("surveys.id", ondelete="SET NULL"))
     import_id: Mapped[int | None] = mapped_column(
         ForeignKey("import_logs.id", ondelete="SET NULL")
@@ -311,12 +314,20 @@ class AttritionEvent(Base):
 
 
 class ConsistencyFlag(Base):
-    """Logical contradiction found in a submission (TZ §6.2). Answers are never changed."""
+    """Logical contradiction in a submission or an event (TZ §6.2). Data is never changed."""
 
     __tablename__ = "consistency_flags"
+    __table_args__ = (
+        CheckConstraint("submission_id IS NOT NULL OR event_id IS NOT NULL", name="subject"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id", ondelete="CASCADE"))
+    submission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("submissions.id", ondelete="CASCADE")
+    )
+    event_id: Mapped[int | None] = mapped_column(
+        ForeignKey("attrition_events.id", ondelete="CASCADE")
+    )
     rule_code: Mapped[str] = mapped_column(String(64))
     severity: Mapped[FlagSeverity] = mapped_column(
         str_enum(FlagSeverity, "flag_severity"), default=FlagSeverity.WARNING
