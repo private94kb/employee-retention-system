@@ -16,6 +16,16 @@ uv run pytest
 uv run ruff check .
 ```
 
+## Запуск застосунку
+
+```powershell
+uv run python -m people_analytics.db.seed          # один раз: база й демо-користувачі (збережіть паролі)
+uv run python -m people_analytics.demo.synthetic   # один раз: DEMO-файл у data/imports/
+uv run python app.py                               # http://127.0.0.1:7860
+```
+
+Увійдіть як `hr_demo`, відкрийте «Імпорт даних» і завантажте DEMO-файл. Застосунок доступний лише з цього комп'ютера.
+
 ## DEMO-дані
 
 ```powershell

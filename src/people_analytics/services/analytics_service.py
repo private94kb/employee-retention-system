@@ -30,8 +30,10 @@ from people_analytics.db.models import (
     SurveyResponse,
     Team,
 )
+from people_analytics.db.repositories import TeamRepository
 from people_analytics.db.session import session_scope
 from people_analytics.methodology import Methodology
+from people_analytics.methodology import Question as MethodologyQuestion
 from people_analytics.security import audit
 from people_analytics.security.access_control import (
     Permission,
@@ -74,6 +76,10 @@ RETRO_NOTE = ("Ретроспективні події описано з пам'
 
 class NotFoundError(LookupError):
     """The requested survey, team or employee does not exist."""
+
+
+class InvalidRequestError(ValueError):
+    """A wrong combination of parameters; the message is safe to show to the user."""
 
 
 @dataclass(frozen=True)
@@ -185,6 +191,60 @@ class EmployeeProfile:
     periods: tuple[EmployeePeriod, ...]  # oldest first; each compared with the one before it
     events: tuple[EmployeeEvent, ...]
     flags: tuple[FlagInfo, ...]
+    factor_labels: Mapping[str, str]  # titles for the codes in ``periods`` and ``events``
+
+
+@dataclass(frozen=True)
+class AnswerInfo:
+    question_code: str
+    block: str
+    question: str
+    answer: str | None  # as the employee gave it, not a score; None if skipped
+    is_text: bool
+
+
+@dataclass(frozen=True)
+class AnswerPeriod:
+    survey: SurveyInfo
+    answers: tuple[AnswerInfo, ...]
+
+
+@dataclass(frozen=True)
+class EventText:
+    """Open answer about a past event (retrospective sheet)."""
+
+    event_date: date | None
+    question: str
+    text: str
+
+
+@dataclass(frozen=True)
+class EmployeeAnswers:
+    periods: tuple[AnswerPeriod, ...]  # oldest first
+    event_texts: tuple[EventText, ...]  # empty without ``include_text``
+
+
+@dataclass(frozen=True)
+class Option:
+    code: str
+    label: str
+
+
+@dataclass(frozen=True)
+class TeamInfo:
+    id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class SurveyOptions:
+    """What may be chosen in filters for a survey. Slices are empty without VIEW_INDIVIDUAL."""
+
+    teams: tuple[TeamInfo, ...]
+    indices: tuple[Option, ...]
+    risk_levels: tuple[Option, ...]
+    positions: tuple[str, ...] = ()
+    job_levels: tuple[Option, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -242,6 +302,32 @@ class AnalyticsService:
         with self._access(principal, "list_surveys") as session:
             require(principal, Permission.VIEW_TEAM_AGGREGATES)
             return [_survey_info(s) for s in _ordered_surveys(session)]
+
+    def survey_options(self, principal: Principal, survey_id: int) -> SurveyOptions:
+        """Visible teams, indices and, for HR, slices that occur in the survey."""
+        with self._access(principal, "survey_options") as session:
+            require(principal, Permission.VIEW_TEAM_AGGREGATES)
+            survey = _survey(session, survey_id)
+            m = stored_methodology(survey.methodology_version)
+            positions: tuple[str, ...] = ()
+            job_levels: tuple[Option, ...] = ()
+            if principal.has(Permission.VIEW_INDIVIDUAL):
+                def used(column: Any) -> set[str]:
+                    return {v for v in session.scalars(select(column).distinct().where(
+                        Submission.survey_id == survey.id)) if v}
+
+                positions = tuple(sorted(used(Submission.position_snapshot)))
+                labels = _job_level_labels(m)
+                found = used(Submission.job_level_snapshot)
+                job_levels = tuple(Option(c, labels.get(c, c))
+                                   for c in [*(c for c in labels if c in found),
+                                             *sorted(found - labels.keys())])
+            return SurveyOptions(
+                teams=tuple(TeamInfo(t.id, t.name)
+                            for t in TeamRepository(session).list_visible(principal)),
+                indices=tuple(Option(code, i.title) for code, i in m.indices.items()),
+                risk_levels=tuple(Option(v.code, v.label) for v in m.enabled_risk_levels),
+                positions=positions, job_levels=job_levels)
 
     def team_report(self, principal: Principal, team_id: int, survey_id: int, *,
                     compare_to: int | None = None, filters: GroupFilters = NO_FILTERS,
@@ -376,13 +462,13 @@ class AnalyticsService:
         with self._access(principal, "list_employees") as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             if (risk_index is None) != (risk_level is None):
-                raise ValueError("Рівень ризику задається разом із показником.")
+                raise InvalidRequestError("Рівень ризику задається разом із показником.")
             survey = _survey(session, survey_id)
             group = self._group(session, survey, team_id, filters)
             m = group.methodology
             risks = [code for code, index in m.indices.items() if index.risk]
             if risk_index is not None and risk_index not in risks:
-                raise ValueError("Невідомий ризиковий показник.")
+                raise InvalidRequestError("Невідомий ризиковий показник.")
             teams = _team_names(session)
             names = dict(session.execute(
                 select(Employee.id, Employee.pseudonymous_id)).all())
@@ -421,7 +507,20 @@ class AnalyticsService:
                     e.source_type, e.event_date, e.response_date, e.primary_factor,
                     tuple(e.additional_factors), e.intention_level, e.outcome,
                     e.actual_termination_date) for e in events),
-                flags=tuple(_flags(session, Employee.id == employee.id)))
+                flags=tuple(_flags(session, Employee.id == employee.id)),
+                factor_labels=_factor_labels(session))
+
+    def employee_answers(self, principal: Principal, pseudonymous_id: str, *,
+                         include_text: bool = False) -> EmployeeAnswers:
+        """Actual answers of an employee; open ones also need ``VIEW_TEXT_RESPONSES``."""
+        with self._access(principal, "employee_answers", pseudonymous_id) as session:
+            require(principal, Permission.VIEW_INDIVIDUAL)
+            if include_text:
+                require(principal, Permission.VIEW_TEXT_RESPONSES)
+            employee = _employee(session, pseudonymous_id)
+            return EmployeeAnswers(
+                _answer_periods(session, employee.id, include_text),
+                _event_texts(session, employee.id) if include_text else ())
 
     def compare_employee(self, principal: Principal, pseudonymous_id: str, survey_id: int,
                          compare_to: int) -> dict[str, Change]:
@@ -513,8 +612,9 @@ def _previous_survey(session: Session, survey: Survey, team_id: int | None,
     if compare_to is not None:
         chosen = _survey(session, compare_to)
         if session.scalars(stmt.where(Survey.id == chosen.id)).first() is None:
-            raise ValueError("Порівнювати можна лише з ранішим опитуванням того самого типу "
-                             "даних (DEMO або REAL).")
+            raise InvalidRequestError(
+                "Порівнювати можна лише з ранішим опитуванням того самого типу даних "
+                "(DEMO або REAL).")
         return chosen
     taken = select(Submission.id).where(Submission.survey_id == Survey.id)
     if team_id is not None:
@@ -674,6 +774,66 @@ def _employee_periods(session: Session, employee_id: int) -> tuple[EmployeePerio
                                       r.position, indices, _factors(m, r)))
         previous = (r, m)
     return tuple(periods)
+
+
+def _job_level_labels(m: Methodology) -> dict[str, str]:
+    scale = next((f.scale for f in m.metadata if f.id == "job_level"), None)
+    return {o.code: o.label for o in scale.options} if scale else {}
+
+
+def _factor_labels(session: Session) -> dict[str, str]:
+    """Factor titles of all stored methodologies; the latest version wins."""
+    labels: dict[str, str] = {}
+    for version in session.scalars(select(MethodologyVersion).order_by(MethodologyVersion.id)):
+        labels |= {c: f.label for c, f in stored_methodology(version).factors.items()}
+    return labels
+
+
+def _answer_periods(session: Session, employee_id: int,
+                    include_text: bool) -> tuple[AnswerPeriod, ...]:
+    stmt = select(SurveyResponse).join(Submission).join(
+        Question, SurveyResponse.question_id == Question.id).where(
+        Submission.employee_id == employee_id).options(joinedload(SurveyResponse.question))
+    if not include_text:
+        stmt = stmt.where(Question.scale_type != "text")
+    given: dict[int, dict[str, SurveyResponse]] = {}
+    for response in session.scalars(stmt):
+        given.setdefault(response.submission_id, {})[response.question.code] = response
+    periods = []
+    for r, survey in _employee_history(session, employee_id):
+        m = stored_methodology(survey.methodology_version)
+        answers = given.get(r.submission_id, {})
+        periods.append(AnswerPeriod(_survey_info(survey), tuple(
+            AnswerInfo(q.id, m.blocks[q.block], q.text,
+                       _answer_label(q, answers[q.id]) if q.id in answers else None,
+                       q.scale.type == "text")
+            for q in m.questions.values() if include_text or q.scale.type != "text")))
+    return tuple(periods)
+
+
+def _answer_label(question: MethodologyQuestion, response: SurveyResponse) -> str | None:
+    scale = question.scale
+    if scale.type == "text":
+        return response.text_value
+    if scale.type == "multi_choice":
+        return "; ".join(scale.option(c).label for c in response.choices) or None
+    if scale.type == "single_choice":
+        return scale.option(response.answer_category).label if response.answer_category else None
+    if response.numeric_value is None:
+        return None
+    number = int(response.numeric_value)
+    label = scale.labels.get(number)
+    return f"{number} — {label}" if label else f"{number} (шкала {scale.min}–{scale.max})"
+
+
+def _event_texts(session: Session, employee_id: int) -> tuple[EventText, ...]:
+    return tuple(
+        EventText(event.event_date, title, text)
+        for event in session.scalars(select(AttritionEvent).where(
+            AttritionEvent.employee_id == employee_id).order_by(
+            AttritionEvent.event_date, AttritionEvent.id))
+        for title, text in (("Що вплинуло на остаточне рішення", event.final_decision_factor),
+                            ("Чи змінилася ситуація після події", event.situation_changed)) if text)
 
 
 def _flags(session: Session, *where: Any) -> list[FlagInfo]:

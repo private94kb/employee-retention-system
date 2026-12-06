@@ -66,6 +66,15 @@ class Settings(BaseSettings):
         return self._under_data("models")
 
     @property
+    def logs_dir(self) -> Path:
+        return self._under_data("logs")
+
+    @property
+    def upload_cache_dir(self) -> Path:
+        """Temporary files of the web interface; deleted at every start."""
+        return self._under_data("gradio_cache")
+
+    @property
     def database_path(self) -> Path:
         """Analytical database (pseudonymised data only)."""
         return self.database_dir / "people_analytics.db"
