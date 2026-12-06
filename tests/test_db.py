@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError, StatementError
 from people_analytics.db.base import Base, MetricStatus, Role
 from people_analytics.db.models import (
     AuditLog,
+    ConsistencyFlag,
     Employee,
     EmployeeMetric,
     MethodologyVersion,
@@ -173,6 +174,12 @@ def test_metric_value_status_constraint(session, survey_setup, status, value, ok
     else:
         with pytest.raises(IntegrityError):
             session.flush()
+
+
+def test_consistency_flag_needs_a_subject(session):
+    session.add(ConsistencyFlag(rule_code="x", message="x"))
+    with pytest.raises(IntegrityError, match="subject"):
+        session.flush()
 
 
 def test_enum_values_validated(session):

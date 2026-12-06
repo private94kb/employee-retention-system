@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     min_group_size: int = Field(default=5, ge=2)
     max_upload_mb: int = Field(default=20, ge=1)
+    # Days to keep a copy of an imported file (it contains source employee ids); 0 → no copy.
+    import_retention_days: int = Field(default=0, ge=0)
 
     # Passwords for the demo users created by ``python -m people_analytics.db.seed``.
     # Empty → a random password is generated and shown once.

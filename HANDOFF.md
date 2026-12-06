@@ -3,7 +3,7 @@
 > Цей файл — єдине джерело актуального стану проєкту для нового чату.
 > Його оновлюють **в кінці кожного етапу** і комітять разом з етапом.
 
-**Останнє оновлення:** 2026-12-06 · **Поточний стан:** етап 2 завершено · **Наступний:** етап 3
+**Останнє оновлення:** 2026-12-06 · **Поточний стан:** етап 3 завершено · **Наступний:** етап 4
 
 ---
 
@@ -49,8 +49,8 @@
 | 0 | Оточення: uv, Python 3.12, залежності, `.gitignore`, `.env.example` | ✅ готово |
 | 1 | Методика й дані: `config/methodology/v1.yaml`, `methodology.py`, шаблон Excel, генератор DEMO-даних, тести | ✅ готово |
 | 2 | БД (SQLAlchemy + Alembic) і безпека (bcrypt, HMAC, Principal, access_control, аудит) | ✅ готово |
-| 3 | Імпорт: parse → validate → preview → дублікати → транзакційний commit | ⏭ наступний |
-| 4 | Аналітичне ядро: метрики, ризики, фактори, динаміка, суперечності | — |
+| 3 | Імпорт: parse → validate → preview → дублікати → транзакційний commit | ✅ готово |
+| 4 | Аналітичне ядро: метрики, ризики, фактори, динаміка, суперечності | ⏭ наступний |
 | 5 | UI Gradio з логіном і вкладками за ролями | — |
 | 6 | PDF-звіти (ReportLab + DejaVu Sans) | — |
 | 7 | NLP + рекомендації + HR-ініціативи (+ опційно Ollama) | — |
@@ -90,7 +90,8 @@ src/people_analytics/
   db/repositories.py              # UserRepository, TeamRepository (list_visible), MethodologyRepository
                                   # (register, незмінність версії), IdentityRepository (VIEW_IDENTITY + аудит)
   db/seed.py                      # seed_demo / CLI: методика v1, 6 DEMO-команд, hr/manager/admin_demo
-  db/migrations/                  # env.py, script.py.mako, versions/0001_initial_schema.py
+  db/migrations/                  # env.py, script.py.mako, versions/0001_initial_schema.py,
+                                  # 0002_import_support.py
   security/pseudonymization.py    # Pseudonymizer (HMAC-SHA256 → "E-" + 20 hex), InsecureSecretError,
                                   # get_pseudonymizer(settings, demo=...)
   security/auth.py                # hash_password / verify_password (bcrypt, 8 символів…72 байти),
@@ -99,9 +100,15 @@ src/people_analytics/
                                   # require_team / visible_team_ids / restrict_team_filter,
                                   # anonymity_guard / is_suppressed / SuppressedResult / count_respondents
   security/audit.py               # AuditAction, record / record_for, sanitize_details
+  services/file_reader.py         # безпечне читання .xlsx/.xls/.csv → RawWorkbook (розширення + magic,
+                                  # ліміт розміру, макроси, DOCTYPE, zip-бомби); FileRejected
+  services/validation_service.py  # WorkbookValidator → ValidationResult (ParsedSubmission, ParsedEvent,
+                                  # ImportIssue з Effect/Severity, ParsedFlag); без БД
+  services/import_service.py      # ImportService: preview / commit / export_issues / purge_expired_files;
+                                  # DuplicatePolicy, ImportBlockedError, ImportFailedError
 tests/conftest.py                 # settings/db/session у tmp_path, fast_hash (bcrypt rounds=4)
-tests/test_smoke.py, test_methodology.py, test_synthetic.py, test_db.py, test_permissions.py
-                                  # 142 тести, покриття 95 %
+tests/test_smoke.py, test_methodology.py, test_synthetic.py, test_db.py, test_permissions.py,
+test_import.py                    # разом 228 тестів, покриття 96 %
 docs/TZ.md, docs/PLAN.md, HANDOFF.md
 ```
 
@@ -140,6 +147,29 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Аудит:** `sanitize_details` прибирає ключі з `password/secret/token/key/hash/text/answer/comment/response/full_name/пароль` і обрізає рядки до 200 символів. Відкриті відповіді та ПІБ у журнал не потрапляють.
 - **Демо-користувачі:** `uv run python -m people_analytics.db.seed`. `manager_demo` → «Маркетинг» і «Юридичний відділ» (4 особи — для перевірки придушення). Паролі беруться з `PA_DEMO_*_PASSWORD` або генеруються й друкуються один раз. Наявних користувачів сід не чіпає (`--reset-passwords` — щоб змінити).
 
+### Ключові рішення етапу 3
+
+- **Виклик:** `ImportService(session_factory, settings)`. `preview(principal, path, file_name=None, dataset_type=None)` даних у БД не пише; проблеми файлу повертає як `preview.issues`, а не винятком. `commit(principal, preview, policy="cancel", confirm_partial=False, confirm_replace=False, confirm_reimport=False)` → `ImportResult`.
+- **Що робить помилка** (`Effect`):
+  - `BLOCKS_FILE` — критична, імпорт неможливий;
+  - `REJECTS_ROW` — критична, рядок виключено (немає або некоректні ID, `survey_id`, дата, команда);
+  - `SKIPS_ROW` — повтор усередині файлу, береться перший рядок;
+  - `DROPS_VALUE` — значення поза шкалою стає пропуском, анкета імпортується;
+  - `CONFLICT` — запис уже є в БД; `NOTE` — лише повідомлення.
+  - За наявності `REJECTS_ROW`, `SKIPS_ROW` або `DROPS_VALUE` потрібен `confirm_partial`, статус імпорту — `partial`. DEMO-файл теж вимагає `confirm_partial` через закладений дублікат.
+- **Колонки:** без обов'язкових метаданих або питання зі score файл блокується. Відсутні відкриті питання й зайві колонки дають лише попередження, зайві не імпортуються.
+- **`employee_id` (B1, варіант «б»)** завжди проходить через HMAC. Для REAL без надійного `PA_PSEUDONYM_SECRET` імпорт заблоковано. Секрет треба зберегти: після його зміни нові анкети не зв'яжуться зі старими.
+- **Дублікати:** анкета — працівник + опитування (інша дата теж дублікат); ретроподія — працівник + дата відповіді + дата події + головна причина; звільнення — працівник + дата звільнення. `replace` охоплює лише конфлікти, показані в preview: якщо БД змінилася, потрібен новий перегляд. `ImportLog.details["replaced"]` містить коди змінених полів, але **не** старі значення. Заміна видаляє й пов'язані метрики анкети, тому після імпорту їх треба рахувати заново.
+- **DEMO і REAL** не змішуються в одному опитуванні чи працівнику (`dataset_mix`).
+- **Поточні команда, посада й `active` працівника** беруться з найновішої анкети та звільнень, а не з порядку імпорту.
+- **Суперечності** (`ConsistencyFlag.rule_code`): `quit_no_but_job_search`, `decided_but_likely_stay`, `same_survey_different_team` (прив'язка до анкети), `termination_before_event` (прив'язка до події, `event_id`). У DEMO seed 42 перша трапляється 7 разів: 3 закладені + 4 випадкові.
+- **Міграція 0002:** `AttritionEvent.final_decision_factor` і `situation_changed`; `ConsistencyFlag.event_id`, `submission_id` може бути NULL (CHECK: є анкета або подія).
+- **Копії файлів:** `PA_IMPORT_RETENTION_DAYS=0` (типово) — копія взагалі не створюється. Інакше вона лежить у `imports_dir` як `import_<uuid>`, а `purge_expired_files()` видаляє прострочені (викликається після кожного commit).
+- **Журнали** не містять відповідей. Рушій SQLAlchemy створюється з `hide_parameters=True`, щоб помилки SQL не показували дані.
+- **CSV** містить лише аркуш відповідей (UTF-8 або Windows-1251); тип DEMO/REAL передається аргументом `dataset_type`.
+- **Для етапу 5 (UI):** Gradio тримає власну тимчасову копію завантаженого файлу з вихідними ID — її треба видаляти після імпорту. `purge_expired_files()` варто викликати й під час запуску.
+- **Не перевірено:** читання справжнього `.xls`. Бібліотеки для запису `.xls` немає, тому тест підміняє xlrd. Варто один раз імпортувати `.xls`, збережений з Excel.
+
 ## 6. Погоджені рішення
 
 - **Дані:** реальних поки немає. Робимо шаблон Excel і генератор DEMO-даних. Реальний файл пізніше підключимо через `config/column_mapping.yaml`.
@@ -148,42 +178,20 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Оточення:** uv + Python 3.12.
 - **LLM:** лише локальна open-source модель через Ollama, опційна й вимкнена за замовчуванням (`NullProvider`). У модель передаються тільки агреговані знеособлені дані. Хмарні frontier-моделі з реальними анкетами не використовуються (ТЗ §16.5).
 
-## 7. Етап 3 — що зробити (критерії готовності)
+## 7. Етап 4 — що зробити (критерії готовності)
 
-Деталі — `docs/PLAN.md` §7 п. 3, вимоги — ТЗ §4.1, §6.1–6.2, §16.6, §20.1. Сервіси кладемо в `src/people_analytics/services/` (`import_service.py`, `validation_service.py`).
+Деталі — `docs/PLAN.md` §4 і §7 п. 4, вимоги — ТЗ §7–8, §9.1, §9.3, §20.2–20.3. Сервіси: `metrics_service.py`, `risk_service.py`, `dynamics_service.py`, `analytics_service.py`.
 
-1. **Читання файлу** (`.xlsx` через openpyxl `read_only=True`, без макросів; `.xls` — xlrd; `.csv` — опційно):
-   - перевірка розширення **і** фактичного формату за magic bytes (`PK` / OLE);
-   - ліміт `settings.max_upload_mb`;
-   - файл копіюється лише в `settings.imports_dir` під згенерованим іменем, довільних шляхів немає;
-   - SHA-256 файлу зберігається в `ImportLog.file_sha256`.
-2. **Валідація** за `data_schema` і методикою (`Methodology.encode` / `encode_choices`):
-   - критичні та некритичні помилки (ТЗ §4.1.2); кожна має рядок, колонку, значення, опис і пораду;
-   - відсутні або зайві колонки, типи, дати, шкали, порожні рядки, некоректні символи;
-   - DEMO / REAL — з аркуша «Інфо» (`dataset_type`); перевірка `methodology_version` і `item_set_hash` файлу проти БД;
-   - **звіт про помилки** експортується в Excel або CSV.
-3. **Preview**: до commit у БД нічого не пишеться. Показуються кількість рядків, помилки, дублікати й суперечності.
-4. **Дублікати** (ТЗ §4.1.3): ключ — працівник + `survey_id` + дата. Політики `cancel` / `skip` / `replace`; `replace` — лише з явним підтвердженням і з записом у журнал (`ImportLog.details` + `AuditLog`). Повторний імпорт того самого файлу (за SHA-256) без підтвердження — критична помилка.
-5. **Commit в одній транзакції**:
-   - `Team` (нормалізація назв), `Employee`, `Survey`, `Submission` (з `team_id_snapshot`), `SurveyResponse` (порожні відповіді не пишемо), `AttritionEvent` (ретро + звільнення);
-   - `ConsistencyFlag` для суперечностей ТЗ §6.2 (у DEMO закладені: 3× «не думав» + активний пошук, 2× «вирішив піти» + B7_Q2 = 5, 1× різні команди в одному опитуванні, 1× звільнення раніше події). Відповіді не змінюються;
-   - `ImportLog` (статус, лічильники) і `AuditLog` (`IMPORT`);
-   - будь-яка помилка → rollback, БД не пошкоджено.
-6. **Права:** імпорт лише з `Permission.IMPORT_DATA` (HR). Менеджер і адмін отримують `PermissionDenied`.
-7. **Тести** `tests/test_import.py` (ТЗ §20.1):
-   - коректний файл (DEMO з генератора), порожній файл, файл без обов'язкових колонок, неправильні типи;
-   - дублікати (усі три політики), пропуски, неправильні дати, некоректні шкальні значення;
-   - великий файл (ліміт розміру), повторний імпорт;
-   - підроблене розширення (не той magic);
-   - rollback при помилці посеред commit.
+**Перед початком спитати користувача про припущення A2–A11 нижче** (ТЗ §25.2): вони визначають формули.
 
-**Відкрите питання до етапу 3 (спитати користувача до написання імпорту, ТЗ §25.2):**
-
-- **B1.** Колонка `employee_id` у шаблоні названа «Псевдонімізований ID». Варіанти:
-  - (а) зберігати її як є в `Employee.pseudonymous_id`;
-  - (б) додатково пропускати через `Pseudonymizer` (HMAC). Тоді навіть табельні номери з HR-системи в БД не потраплять, але для REAL-даних знадобиться надійний `PA_PSEUDONYM_SECRET`, а зміна секрету «розірве» історію.
-
-  Пропозиція — (б): для DEMO із `demo=True`, для REAL з обов'язковим секретом.
+1. **Індекси** (`mean`, `weighted`, `composite`) за методикою: `min_valid_ratio`, `IndexItem.reverse`, перенормування ваг, статуси `ok` / `insufficient` / `unreliable`. Запис у `EmployeeMetric` з `calculation_version` і `item_set_hash`; повторний розрахунок не створює дублікатів.
+2. **Ризики:** рівні вигорання та індикатора наміру звільнитися (`Methodology.risk_level`). Це індикатор, а не прогноз.
+3. **Фактори:** домени нижче `problem_threshold`, вибір у B7_Q4/B7_Q5 (`choice_factors`), головні причини ретроподій → довідник із 15 факторів.
+4. **Динаміка:** Δ і колір за `direction`, межі ±5, «Немає попередніх даних», блокування порівняння (різні `item_set_hash`, мале n, зміна складу > 50 %).
+5. **Аналітика** на рівні працівника (`VIEW_INDIVIDUAL`), команди (`require_team` + `anonymity_guard`) та організації. Командний зріз — за `Submission.team_id_snapshot`.
+6. **Суперечності:** прапорці вже створює імпорт; потрібне лише їх читання для HR.
+7. **Розрахунок після імпорту** (ТЗ, сценарій 1, п. 9): запускати для анкет із нового `import_id`.
+8. **Тести** `test_metrics.py`, `test_dynamics.py`: ТЗ §20.2–20.3, зокрема 84→63, 35→85, 70→73, 70→66, 80→40, 40→80 і межі ±5; доступ менеджера й придушення малих груп.
 
 ### Припущення (позначені в `v1.yaml` → `assumptions`; A1 підтверджено, решта відкриті й потребують підтвердження до етапу 4)
 
@@ -203,3 +211,5 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Етап 2** (гілка `stage-2-db-security`): моделі SQLAlchemy (19 таблиць + `identity_map` в окремому `identity.db`), Alembic з початковою міграцією `0001`, псевдонімізація HMAC, bcrypt-логін і callable для Gradio, `Principal` / права ролей / guard анонімності, аудит із санітизацією, сід демо-користувачів. 142 тести (73 нові), покриття 95 %, ruff без зауважень. Вручну перевірено: `python -m people_analytics.db.seed` (створення та повторний запуск), `alembic current` / `check` / `downgrade base` → `upgrade head`.
   - Доповнення до плану: guard придушує і підгрупу з малим доповненням (захист від віднімання); `MANAGE_MODELS` мають HR і Admin; `SuppressedResult` не показує точний n.
   - Ці рішення ще треба підтвердити в користувача.
+- **Етап 3** (гілка `stage-3-import`): читання файлів, валідація, попередній перегляд, політики дублікатів, транзакційний commit, прапорці суперечностей, звіт про помилки в Excel/CSV, міграція `0002`. 228 тестів (86 нових), покриття 96 %, ruff без зауважень. Користувач погодив B1 (варіант «б») і правила обробки помилок 2026-12-06. Вручну перевірено: DEMO-файл (487 рядків, 486 імпортовано, 1 закладений дублікат), повторний імпорт із заміною, `downgrade 0001` → `upgrade head` на базі з даними.
+  - Відхилення від плану: за нульового терміну зберігання копія файлу не створюється взагалі, а не видаляється після імпорту. Нових залежностей немає: замість `defusedxml` файли з `DOCTYPE` відхиляються.
