@@ -15,3 +15,12 @@ copy .env.example .env    # і змініть секрети
 uv run pytest
 uv run ruff check .
 ```
+
+## DEMO-дані
+
+```powershell
+uv run python -m people_analytics.demo.synthetic          # шаблон + DEMO-файл у data/imports/
+uv run python -m people_analytics.demo.synthetic --template-only
+```
+
+DEMO-файл містить **синтетичні** дані (позначка DEMO в імені файлу, на аркуші «Інфо» і у властивостях книги). Це не реальні працівники.
