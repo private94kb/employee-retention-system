@@ -16,12 +16,14 @@ from people_analytics.presentation import (  # noqa: F401  (pages use some of th
     DIRECTION_LABELS,
     DISTRIBUTION_HIDDEN,
     ETHICS_NOTE,
-    FACTORS_NOTE,
     INTENT_NOTE,
     LEVEL_COLOR_NAMES,
-    SMALL_FACTORS_NOTE,
     SOURCE_LABELS,
     TREND_SIGNS,
+    advice_facts,
+    factor_notes_list,
+    factor_people,
+    factor_share,
     filters_text,
     index_notes_list,
     number,
@@ -38,6 +40,7 @@ from people_analytics.services.aggregation import (
     LevelShare,
 )
 from people_analytics.services.dynamics_service import REASON_MESSAGES, Change
+from people_analytics.services.recommendation_service import PRIORITY_LABELS, Advice
 from people_analytics.services.risk_service import FactorSource
 from people_analytics.ui.context import Query
 
@@ -56,6 +59,9 @@ CSS = """
 .pa-card .t{font-size:.9em;color:#5c5c5c}
 .pa-card .v{font-size:1.75em;font-weight:650;line-height:1.3}
 .pa-card .s{font-size:.85em;color:#5c5c5c;margin-top:4px}
+.pa-card.wide{margin:10px 0}.pa-card h4{margin:0 0 6px}
+dl.pa-facts{display:grid;grid-template-columns:minmax(130px,210px) 1fr;gap:5px 14px;margin:6px 0}
+dl.pa-facts dt{color:#5c5c5c}dl.pa-facts dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pa-scroll{overflow-x:auto}
 table.pa-table{width:100%;border:0!important;border-collapse:collapse;margin:8px 0;font-size:.95em}
 table.pa-table :is(thead,tbody,tr){border:0!important}
@@ -123,6 +129,19 @@ def card(title: str, value: str, *details: str) -> str:
 
 def cards(*items: str) -> str:
     return f'<div class="pa-cards">{"".join(items)}</div>'
+
+
+def facts(rows: Iterable[tuple[str, str]]) -> str:
+    """Names and plain-text values."""
+    return '<dl class="pa-facts">' + "".join(
+        f"<dt>{escape(name)}</dt><dd>{escape(value)}</dd>" for name, value in rows) + "</dl>"
+
+
+def advice_cards(advice: Iterable[Advice]) -> str:
+    return "".join(
+        f'<div class="pa-card wide"><h4>{escape(a.title)} '
+        f'<span class="pa-muted">· пріоритет: {PRIORITY_LABELS[a.priority]}</span></h4>'
+        f"{facts(advice_facts(a))}</div>" for a in advice)
 
 
 def status(color: str, sign: str, text: str) -> str:
@@ -257,7 +276,7 @@ def factor_table(factors: Sequence[FactorStat], *, with_change: bool = True) -> 
     rows = []
     for f in factors:
         sources: Mapping[FactorSource, int] = f.by_source or {}
-        rows.append([escape(f.label), f"{f.count} з {f.base}", pct(f.share),
+        rows.append([escape(f.label), factor_people(f), factor_share(f),
                      *([str(sources.get(s, 0)) for s in FactorSource] if with_sources else []),
                      *(change_cells(f.change) if with_change else [])])
     return table(headers, rows, numeric=numeric)

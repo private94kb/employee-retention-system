@@ -20,6 +20,7 @@ from people_analytics.db.models import (
     Survey,
     SurveyResponse,
     Team,
+    TextAnalysis,
     User,
 )
 from people_analytics.db.repositories import MethodologyRepository
@@ -39,6 +40,7 @@ from people_analytics.services.analytics_service import (
 )
 from people_analytics.services.dynamics_service import Reason
 from people_analytics.services.metrics_service import store_metrics
+from people_analytics.services.nlp_service import store_text_analyses, unanalyzed
 from people_analytics.services.risk_service import FactorSource
 from people_analytics.settings import get_settings
 
@@ -102,6 +104,16 @@ class World:
             submitted_at=s.survey_date, job_level_snapshot=level, tenure_years_snapshot=2.0,
             responses=rows))
 
+    def text(self, survey, name, **texts):
+        """Open answers of an already added person, e.g. ``OPEN_8="…"``."""
+        self.session.flush()
+        submission = self.session.scalars(select(Submission).where(
+            Submission.survey_id == self.survey(survey).id,
+            Submission.employee_id == self.person(name).id)).one()
+        ids = {q.code: q.id for q in submission.survey.methodology_version.questions}
+        submission.responses += [SurveyResponse(question_id=ids[code], text_value=text)
+                                 for code, text in texts.items()]
+
     def group(self, survey, team, names, score=75.0, **kwargs):
         for name in names:
             self.answer(survey, team, name, score, **kwargs)
@@ -114,6 +126,7 @@ class World:
     def save(self):
         self.session.flush()
         store_metrics(self.session, self.session.scalars(select(Submission.id)).all())
+        store_text_analyses(self.session, unanalyzed())
         self.session.commit()
         return self.service
 
@@ -202,7 +215,8 @@ def test_factor_frequencies_and_dynamics(world):
     compensation = stats["compensation"]
     assert (compensation.count, compensation.base, compensation.share) == (10, 10, 100)
     assert compensation.by_source == {
-        FactorSource.INDEX: 4, FactorSource.MENTION: 6, FactorSource.MAIN: 6}
+        FactorSource.INDEX: 4, FactorSource.MENTION: 6, FactorSource.MAIN: 6,
+        FactorSource.TEXT: 0}
     assert (compensation.change.delta, compensation.change.color) == (100, "red")
     assert (stats["team"].share, stats["team"].change.delta) == (60, 60)
 
@@ -251,7 +265,7 @@ def test_small_previous_period_is_not_disclosed(world):
 def test_changed_methodology_blocks_only_affected_indices(world):
     world.group("S1", "A", names(6))
     data = yaml.safe_load(YAML_TEXT)
-    data["version"] = "v2"
+    data["version"] = "v3"
     data["indices"]["task"]["items"] = ["B2_Q1", "B2_Q2", "B2_Q3"]
     text = yaml.safe_dump(data, allow_unicode=True)
     world.session.flush()
@@ -382,20 +396,129 @@ def test_manager_cannot_read_a_hidden_distribution_from_factors(world):
     assert world.report(world.manager("A"), "A", "S1").factors == ()
 
 
+# --------------------------------------------------------------------------- texts and majority
+
+LOW_PAY = "Зарплата низька."
+
+
+def factor(report, code):
+    return next((f for f in report.factors if f.code == code), None)
+
+
+def test_texts_about_the_present_join_the_factors_of_hr(world):
+    world.group("S1", "A", names(10))
+    world.answer("S1", "A", "x", choices=["compensation"], main=["compensation"])
+    world.text("S1", "x", OPEN_8=LOW_PAY, B7_Q5_COMMENT=LOW_PAY)  # one person, three sources
+    world.text("S1", "a0", OPEN_8=LOW_PAY)
+    world.text("S1", "a1", OPEN_8="Була розмова про зарплату.")  # unsure
+    world.text("S1", "a2", OPEN_1=LOW_PAY, OPEN_2=LOW_PAY, OPEN_4=LOW_PAY, OPEN_5=LOW_PAY)
+    world.save()
+    stat = factor(world.report(HR, "A", "S1"), "compensation")
+    assert (stat.count, stat.text_only, stat.by_source[FactorSource.TEXT]) == (2, 1, 2)
+
+
+def test_texts_do_not_influence_managers(world):
+    for survey in ("S1", "S2"):
+        world.group(survey, "A", names(6), choices=["team"])
+        world.group(survey, "A", names(6, "b"))
+    world.save()
+    manager = world.manager("A")
+    before = world.report(manager, "A", "S2")
+    for name in [*names(6), *names(6, "b")]:
+        world.text("S2", name, OPEN_8=LOW_PAY + " Колеги не допомагають.")
+    world.save()
+    assert world.report(manager, "A", "S2") == before
+    assert world.report(HR, "A", "S2", anonymous=True) == before
+    assert factor(world.report(HR, "A", "S2"), "compensation").share == 100
+
+
+@pytest.mark.parametrize(("having", "others", "exact"), [
+    (5, 5, True), (8, 2, False), (6, 4, False), (10, 0, False), (15, 5, True)])
+def test_factor_of_almost_everybody_has_no_exact_share_for_a_manager(world, having, others,
+                                                                     exact):
+    world.group("S1", "A", names(having), choices=["team"])
+    world.group("S1", "A", names(others, "b"))
+    world.save()
+    stat = factor(world.report(world.manager("A"), "A", "S1"), "team")
+    share = having / (having + others) * 100
+    assert stat.majority is not exact
+    assert (stat.count, stat.share) == ((having, share) if exact else (None, None))
+    assert stat.floor == max(b for b in (30, 50, 75) if share >= b)
+    assert factor(world.report(HR, "A", "S1"), "team").count == having
+
+
+def test_smallest_team_shows_no_factors_to_a_manager(world):
+    world.group("S1", "A", names(5), choices=["team"])
+    world.save()
+    report = world.report(world.manager("A"), "A", "S1")
+    assert report.factors == () and report.factors_hidden
+    assert not world.report(HR, "A", "S1").factors_hidden
+
+
+def test_hidden_share_does_not_come_back_through_the_change(world):
+    world.group("S1", "A", names(12), choices=["team"])
+    world.group("S2", "A", names(6), choices=["team"])
+    world.group("S2", "A", names(6, start=6))
+    world.group("S3", "A", names(12), choices=["team"])
+    world.save()
+    manager = world.manager("A")
+    now = factor(world.report(manager, "A", "S2"), "team")
+    assert (now.count, now.change) == (6, None)
+    assert factor(world.report(manager, "A", "S3"), "team").change is None
+    assert factor(world.report(HR, "A", "S2"), "team").change.delta == -50
+
+
+def test_new_open_question_does_not_break_the_dynamics_of_factors(world):
+    old = get_settings().methodology_file("v1")
+    current, world.version = world.version, MethodologyRepository(world.session).register(
+        load_methodology(old), old.read_text(encoding="utf-8"))
+    world.group("S1", "A", names(10), choices=["team"])
+    world.version = current
+    world.group("S2", "A", names(4), choices=["team"])
+    world.group("S2", "A", names(6, start=4))
+    world.text("S2", "a5", OPEN_8="Колеги не допомагають. Немає визнання.")
+    world.save()
+    report = world.report(HR, "A", "S2")
+    stat = factor(report, "team")
+    assert report.factors_compared_without_texts
+    assert (stat.share, stat.change.previous, stat.change.delta) == (50, 100, -60)
+    assert factor(report, "no_recognition").change is None  # could not be named before
+    assert report.indices["task"].change.delta == 0
+    assert not world.report(world.manager("A"), "A", "S2").factors_compared_without_texts
+
+
+def test_results_of_different_dictionaries_are_not_compared(world):
+    for survey in ("S1", "S2"):
+        world.group(survey, "A", names(10))
+        world.text(survey, "a1", OPEN_8="Немає визнання.")
+    world.save()
+    stat = factor(world.report(HR, "A", "S2"), "no_recognition")
+    assert (stat.share, stat.change.delta) == (10, 0)
+    old = world.session.scalars(select(TextAnalysis).order_by(TextAnalysis.id)).first()
+    old.algorithm_version = "dict-uk-0"
+    world.session.commit()
+    report = world.report(HR, "A", "S2")
+    stat = factor(report, "no_recognition")
+    assert report.factors_compared_without_texts
+    assert (stat.share, stat.change) == (10, None)
+
+
 def test_manager_does_not_see_rare_factors(world):
     world.group("S1", "A", names(5), choices=["team"])
     world.group("S1", "A", names(4, "b"), choices=["compensation"])
-    world.group("S2", "A", names(5), choices=["team"])
-    world.group("S2", "A", names(4, "b"), choices=["team"])
+    world.group("S1", "A", names(3, "c"))
+    world.group("S2", "A", [*names(5), *names(2, "b")], choices=["team"])
+    world.group("S2", "A", [*names(2, "b", start=2), *names(3, "c")])
     world.save()
     manager = world.manager("A")
     report = world.report(manager, "A", "S1")
     assert [(f.code, f.count, f.by_source) for f in report.factors] == [("team", 5, None)]
     assert report.small_factors_hidden
     assert {f.code for f in world.report(HR, "A", "S1").factors} == {"team", "compensation"}
-    assert world.report(manager, "A", "S2").factors[0].change.delta == pytest.approx(400 / 9)
+    assert world.report(manager, "A", "S2").factors[0].change.delta == pytest.approx(200 / 12)
     # A factor that was rare before must not get its hidden past value through the change.
-    world.group("S3", "A", [*names(5), *names(4, "b")], choices=["compensation"])
+    world.group("S3", "A", names(5), choices=["compensation"])
+    world.group("S3", "A", [*names(4, "b"), *names(3, "c")])
     world.save()
     factor = world.report(manager, "A", "S3", compare_to=world.survey("S1").id).factors[0]
     assert (factor.code, factor.change.previous, factor.change.delta) == (

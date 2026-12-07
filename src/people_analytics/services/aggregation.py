@@ -3,12 +3,15 @@
 Nothing here returns employee ids. ``strict`` is the mode for readers without access to
 individual data (managers): small cells are hidden as well, because «high risk: 1» in a team of
 six points at a person even though the team itself passes the anonymity threshold (TZ §1.3).
+The same holds for a factor of *almost everybody*, so its exact share is replaced by «majority».
+Open answers never influence strict results: comparing periods would otherwise tell how many
+people wrote about something.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -57,6 +60,9 @@ class Respondent:
     tenure_years: float | None
     indices: Mapping[str, IndexValue]
     choices: Mapping[str, tuple[str, ...]]
+    # Confident factors of open answers about the present, and the dictionaries that found them.
+    text_factors: frozenset[str] = frozenset()
+    text_versions: frozenset[str] = frozenset()
 
     def value(self, index_code: str) -> float | None:
         index = self.indices.get(index_code)
@@ -72,6 +78,7 @@ class Group:
     respondents: tuple[Respondent, ...]
     total: int
     min_size: int
+    text_questions: frozenset[str] = frozenset()  # open questions about the present it contains
 
     @property
     def n(self) -> int:
@@ -118,13 +125,21 @@ class IndexSummary:
 
 @dataclass(frozen=True)
 class FactorStat:
+    """``count`` and ``share`` are ``None`` if exact numbers would describe nearly everybody."""
+
     code: str
     label: str
-    count: int
+    count: int | None
     base: int
-    share: float  # % of respondents
+    share: float | None  # % of respondents
     by_source: Mapping[FactorSource, int] | None  # None in strict mode
     change: Change | None = None
+    floor: float = 0.0  # the highest of ``share_bounds`` that the share reaches
+    text_only: int = 0  # people for whom only an open answer names the factor
+
+    @property
+    def majority(self) -> bool:
+        return self.share is None
 
 
 @dataclass(frozen=True)
@@ -140,6 +155,8 @@ class GroupReport:
     problem_areas: tuple[str, ...]  # index codes, the most pronounced first
     factors: tuple[FactorStat, ...]  # the most frequent first
     small_factors_hidden: bool
+    factors_hidden: bool  # the group is so small that any visible factor describes everybody
+    factors_compared_without_texts: bool  # the periods had different open questions
     warnings: tuple[Reason, ...]
 
 
@@ -166,8 +183,13 @@ def factor_stats(
     min_count: int = 1,
     with_sources: bool = True,
     change: Callable[[str, float], Change | None] = lambda code, share: None,
+    share_bounds: Sequence[float] = (),
+    min_others: int = 0,
 ) -> tuple[FactorStat, ...]:
-    """Frequencies of factors; each element of ``maps`` is one person."""
+    """Frequencies of factors; each element of ``maps`` is one person.
+
+    Exact numbers are hidden if fewer than ``min_others`` people do *not* have the factor.
+    """
     maps = list(maps)
     counts = count_factors(maps)
     stats = []
@@ -176,10 +198,16 @@ def factor_stats(
         if count < min_count:
             continue
         share = percent(count, len(maps))
+        floor = max((b for b in share_bounds if share >= b), default=0.0)
+        if len(maps) - count < min_others:
+            stats.append(FactorStat(code, factor.label, None, len(maps), None, None, floor=floor))
+            continue
         sources = {s: counts[code][s] for s in FactorSource} if with_sources else None
+        text_only = sum(m.get(code) == {FactorSource.TEXT} for m in maps)
         stats.append(FactorStat(code, factor.label, count, len(maps), share, sources,
-                                change(code, share)))
-    return tuple(sorted(stats, key=lambda s: -s.count))  # stable: catalogue order for ties
+                                change(code, share), floor, text_only))
+    # Stable: catalogue order for ties and, within a level, for hidden numbers.
+    return tuple(sorted(stats, key=lambda s: (s.count is not None, -(s.count or s.floor))))
 
 
 class _Period:
@@ -220,9 +248,11 @@ class _Period:
         return {code for code, index in self.group.methodology.indices.items()
                 if index.risk and self.distribution(code) is None}
 
-    def factor_maps(self, exclude: set[str]) -> list[FactorMap]:
+    def factor_maps(self, exclude: set[str], *, texts: bool) -> list[FactorMap]:
         return [submission_factors(self.group.methodology, r.indices, r.choices,
-                                   exclude_indices=exclude) for r in self.group.respondents]
+                                   exclude_indices=exclude,
+                                   text_factors=r.text_factors if texts else ())
+                for r in self.group.respondents]
 
 
 # --------------------------------------------------------------------------- report
@@ -235,6 +265,7 @@ def build_report(
     strict: bool,
     coverage: float | None = None,
     previous_coverage: float | None = None,
+    share_bounds: Sequence[float] = (),
 ) -> GroupReport:
     """Report for a group that has already passed the anonymity guard."""
     if current.suppressed:
@@ -299,16 +330,29 @@ def build_report(
     exclude: set[str] = set()
     if strict:
         exclude = now.hidden_distributions() | (before.hidden_distributions() if before else set())
-    old_maps = before.factor_maps(exclude) if before else []
+    same_texts = before is None or previous is None or _same_texts(current, previous)
+    texts = not strict and same_texts  # whether the comparison includes open answers
+    now_maps = now.factor_maps(exclude, texts=not strict)
+    compared = count_factors(now.factor_maps(exclude, texts=texts))
+    old_maps = before.factor_maps(exclude, texts=texts) if before else []
     old_counts = count_factors(old_maps)
     factors_comparable = _factor_rules(m) == _factor_rules(old_m)
     min_count = current.min_size if strict else 1
 
     def factor_change(code: str, share: float) -> Change | None:
         count = old_counts[code][None] if code in old_counts else 0
+        if not same_texts and not strict:
+            share = percent(compared[code][None] if code in compared else 0, len(now_maps))
+            if not share and not count:
+                return None  # known only from texts that the other period does not have
+        if strict and before and len(old_maps) - count < min_count:
+            return None  # the old share is hidden as well
         hidden = before is None or (strict and count < min_count)
         return change(share, None if hidden else percent(count, len(old_maps)),
                       "lower_is_better", comparable=factors_comparable)
+
+    # With the smallest allowed group «at least min_size people» would mean «everybody».
+    factors_hidden = strict and len(now_maps) <= current.min_size
 
     return GroupReport(
         survey=current.survey,
@@ -320,9 +364,12 @@ def build_report(
         composition_change=None if changed is None else round(changed * 100, PRECISION),
         indices=indices,
         problem_areas=_problem_areas(m, indices),
-        factors=factor_stats(m, now.factor_maps(exclude), min_count=min_count,
-                             with_sources=not strict, change=factor_change),
+        factors=() if factors_hidden else factor_stats(
+            m, now_maps, min_count=min_count, with_sources=not strict, change=factor_change,
+            share_bounds=share_bounds, min_others=current.min_size if strict else 0),
         small_factors_hidden=strict,
+        factors_hidden=factors_hidden,
+        factors_compared_without_texts=not strict and not same_texts,
         warnings=tuple(blocked),
     )
 
@@ -335,9 +382,17 @@ def same_formula(code: str, m: Methodology, other: Methodology) -> bool:
 
 
 def _factor_rules(m: Methodology) -> tuple[Any, ...]:
-    """Everything that decides whether a factor is reported."""
-    return (m.item_set_hash(), m.problem_threshold, m.risk_levels,
-            tuple(sorted(m.index_factor_map.items())))
+    """Everything that decides whether a factor is reported, except for open answers."""
+    return (tuple((code, m.item_set_hash(code)) for code in sorted(m.index_factor_map)),
+            tuple(sorted((q.id, repr(q.signature())) for q in m.questions.values()
+                         if q.scale.type == "multi_choice")),
+            m.problem_threshold, m.risk_levels, tuple(sorted(m.index_factor_map.items())))
+
+
+def _same_texts(a: Group, b: Group) -> bool:
+    """Open answers are comparable if the questions and the dictionary are the same."""
+    versions = {v for group in (a, b) for r in group.respondents for v in r.text_versions}
+    return a.text_questions == b.text_questions and len(versions) <= 1
 
 
 def _problem_areas(m: Methodology, indices: Mapping[str, IndexSummary]) -> tuple[str, ...]:

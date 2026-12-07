@@ -53,7 +53,9 @@ UI (Gradio)  →  Services (бізнес-логіка + access control)  →  Re
 employee-retention-system/
 ├── pyproject.toml, uv.lock, .env.example, README.md
 ├── app.py                         # точка входу: init БД, auth, збирання UI
-├── config/methodology/v1.yaml     # питання, шкали, домени, ваги, пороги, direction
+├── config/methodology/{v1,v2}.yaml  # питання, шкали, домени, ваги, пороги, direction
+├── config/nlp_factors_uk.yaml     # словник факторів і тональності
+├── config/recommendations.yaml    # бібліотека порад, межі часток, пріоритет
 ├── config/column_mapping.yaml     # мапінг колонок Excel → question_id
 ├── assets/fonts/DejaVuSans*.ttf
 ├── data/{database,imports,exports,backups,models}/   (у .gitignore)
@@ -71,7 +73,8 @@ employee-retention-system/
 │   │   ├── dynamics_service.py    # дельти, колір за direction, перевірка порівнюваності
 │   │   ├── analytics_service.py   # індивідуальна/командна/організаційна аналітика
 │   │   ├── nlp_service.py
-│   │   ├── recommendation_service.py
+│   │   ├── conclusion_service.py  # стан працівника й пов'язані фактори
+│   │   ├── recommendation_config.py, recommendation_service.py
 │   │   ├── initiative_service.py
 │   │   └── reporting_service.py   # PDF: права, дані, аудит
 │   ├── reports/{document.py, charts.py, content.py}   # верстка PDF
@@ -98,7 +101,8 @@ employee-retention-system/
 - `AttritionEvent` (event_date + event_date_precision {exact, month, quarter, approx}, source_type {retrospective, survey, hris}, outcome, actual_termination_date). Дата події, дата відповіді та дата звільнення зберігаються окремо.
 - `EmployeeMetric` (metric_name, value | NULL, status {ok, insufficient, unreliable}, n_valid/n_total, calculation_version).
 - `Prediction`, `ModelVersion` (status {draft, demo, active, rejected}, metrics JSON, dataset_hash).
-- `TextClassification` (response_id, factor, confidence, algorithm_version, needs_review).
+- `TextAnalysis` (response_id, algorithm_version, language, sentiment, key_phrases, needs_review), UNIQUE(response_id, algorithm_version); `TextClassification` (analysis_id, factor, confidence, is_primary, needs_review).
+- `HRInitiative`: поля ТЗ §12, набір показників (JSON), DEMO/REAL, опитування «до» і «після» (лише якщо HR вибрав їх сам), зв'язок із порадою. Значення показників не копіюються.
 - `ConsistencyFlag`, `HRInitiative`, `Recommendation`, `ImportLog`, `AuditLog` (без паролів і текстів відповідей).
 - `IdentityMap` в окремому `identity.db`.
 
@@ -130,6 +134,8 @@ employee-retention-system/
 ---
 
 ## 6. NLP і рекомендації
+
+> Реалізовано на етапі 7. Точні правила — `docs/superpowers/specs/2026-12-07-stage-7-nlp-recommendations-design.md`; якщо вони відрізняються від цього розділу, діє дизайн. Ollama (§6.1) відкладено.
 
 - **NLP v1:** очищення тексту → визначення мови (евристика за символами і/ї/є/ґ) → лематизація через pymorphy3 → збіг зі словником `config/nlp_factors_uk.yaml` → кілька факторів на текст, confidence = покриття збігами. Якщо confidence < порогу, ставиться позначка «Потребує перевірки». Тональність визначається за лексиконом. Зовнішні API не використовуються.
 - **Рекомендації:** бібліотека `config/recommendations.yaml`. Кожен фактор мапиться на шаблони з усіма полями ТЗ §11.4: проблема, дані, дія, очікуваний результат, роль, термін, перевірка. Пріоритет = серйозність × частота × впевненість, показуємо топ-N. AI-генерація відкладена до появи безпечної локальної моделі.
@@ -177,7 +183,7 @@ employee-retention-system/
 4. **Аналітичне ядро:** метрики, ризики, фактори, динаміка, суперечності. Тести ТЗ §20.2–20.3, включно з 84→63, 35→85, 70→73, 70→66, 80→40, 40→80 і межами ±5.
 5. **UI Gradio:** логін, вкладки за ролями, дашборд, компанія, команди, профіль працівника (HR), ризики, динаміка, фільтри через guard. Ручна перевірка в браузері під HR і Manager.
 6. **PDF-звіти:** індивідуальний, командний (знеособлений для менеджера; HR обирає знеособлену або повну версію), організаційний. Тести через pypdf: кирилиця, відсутність ID і імен у менеджерському звіті, придушення малих команд.
-7. **NLP + рекомендації + HR-ініціативи** (питання про поточний стан, висновок щодо працівника для HR, поради за часткою респондентів — §6.0; порівняння до/після з застереженням про причинність). Опційно `OllamaProvider` + оцінювання LLM-класифікації проти словникової на DEMO-розмітці. Тести використовують фейковий провайдер, тож Ollama для них не потрібна.
+7. **NLP + рекомендації + HR-ініціативи** (питання про поточний стан, висновок щодо працівника для HR, поради за часткою респондентів — §6.0; порівняння до/після з застереженням про причинність). Опційно `OllamaProvider` + оцінювання LLM-класифікації проти словникової на DEMO-розмітці. Тести використовують фейковий провайдер, тож Ollama для них не потрібна. **Виконано 2026-12-07 без Ollama:** користувач її відклав.
 8. **ML:** readiness, dataset, train/evaluate/explain, вкладка моделей, статуси demo/active. Тести на відсутність витоку даних (групи не перетинаються, часовий порядок).
 9. **Документація і фінал:** README, словник даних, methodology.md, ml.md, інструкція користувача, обмеження, звіт про тестування, бекап/відновлення.
 

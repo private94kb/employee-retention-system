@@ -8,23 +8,32 @@ from datetime import datetime
 
 from people_analytics.methodology import Methodology
 from people_analytics.presentation import (
+    ADVICE_NOTE,
     BURNOUT_NOTE,
+    CONCLUSION_NOTE,
     DASH,
     DEMO_NOTE,
     DISTRIBUTION_HIDDEN,
     ETHICS_NOTE,
-    FACTORS_NOTE,
+    INITIATIVE_NOTE,
     INTENT_NOTE,
     KEY_INDICES,
     LEVEL_COLOR_NAMES,
     ORIGIN_LABELS,
-    SMALL_FACTORS_NOTE,
     SOURCE_LABELS,
     STATUS_LABELS,
     TEAM_COLUMNS,
     TREND_SIGNS,
+    advice_facts,
+    conclusion_facts,
+    conclusion_warnings,
+    factor_notes_list,
+    factor_people,
+    factor_share,
     filters_text,
     index_notes_list,
+    initiative_facts,
+    no_advice_text,
     number,
     pct,
     points,
@@ -44,6 +53,9 @@ from people_analytics.services.analytics_service import (
     TeamResult,
 )
 from people_analytics.services.dynamics_service import REASON_MESSAGES, Change
+from people_analytics.services.initiative_service import InitiativeView
+from people_analytics.services.recommendation_config import get_library
+from people_analytics.services.recommendation_service import PRIORITY_LABELS, Advice
 from people_analytics.services.risk_service import FactorSource
 
 MANAGER_LABEL = "Знеособлена версія для керівника"
@@ -67,7 +79,10 @@ class Context:
 
 
 def team_document(ctx: Context, name: str, report: GroupReport,
-                  history: Sequence[PeriodResult], *, anonymous: bool) -> Document:
+                  history: Sequence[PeriodResult], *, anonymous: bool,
+                  advice: Sequence[Advice] | None = None,
+                  initiatives: Sequence[InitiativeView] | None = None) -> Document:
+    """``None`` for advice or initiatives: the reader may not see them, no section."""
     doc = _document(ctx, f"Командний звіт: {name}", MANAGER_LABEL if anonymous else HR_TEAM_LABEL)
     doc.facts([("Команда", name), *_group_facts(ctx, report)])
     _warnings(doc, report)
@@ -75,12 +90,15 @@ def team_document(ctx: Context, name: str, report: GroupReport,
     _risks(doc, report)
     _group_history(doc, history)
     _factors(doc, report)
+    _advice(doc, advice, no_advice_text(report))
+    _initiatives(doc, initiatives)
     _method(doc, ctx, group=True)
     return doc
 
 
 def organization_document(ctx: Context, result: OrganizationReport, summary: GroupReport,
-                          history: Sequence[PeriodResult], contradictions: int) -> Document:
+                          history: Sequence[PeriodResult], contradictions: int,
+                          advice: Sequence[Advice] | None = None) -> Document:
     doc = _document(ctx, "Організаційний звіт", HR_LABEL)
     doc.facts([("Працівників у базі", f"{result.total_employees} (усі, хто хоч раз проходив "
                                       "опитування або має запис про подію)"),
@@ -91,6 +109,7 @@ def organization_document(ctx: Context, result: OrganizationReport, summary: Gro
     _teams(doc, result.teams)
     _group_history(doc, history)
     _factors(doc, summary)
+    _advice(doc, advice, no_advice_text(summary))
     _quality(doc, summary, result.teams, contradictions)
     _method(doc, ctx, group=True)
     return doc
@@ -98,7 +117,8 @@ def organization_document(ctx: Context, result: OrganizationReport, summary: Gro
 
 def employee_document(ctx: Context, profile: EmployeeProfile, period: EmployeePeriod,
                       history: Sequence[EmployeePeriod], changes: Mapping[str, Change],
-                      compared_with: SurveyInfo | None) -> Document:
+                      compared_with: SurveyInfo | None,
+                      advice: Sequence[Advice] | None = None) -> Document:
     doc = _document(ctx, f"Індивідуальний звіт: {profile.pseudonymous_id}", PERSON_LABEL)
     doc.facts([
         ("Код працівника", f"{profile.pseudonymous_id} (псевдонім)"),
@@ -108,6 +128,11 @@ def employee_document(ctx: Context, profile: EmployeeProfile, period: EmployeePe
         ("Порівняння", survey_label(compared_with) if compared_with
          else ctx.methodology.dynamics.no_previous_label),
         *_common_facts(ctx)])
+    doc.heading("Висновок системи")
+    doc.facts(conclusion_facts(period, profile.factor_labels))
+    for warning in conclusion_warnings(period):
+        doc.banner(warning, "warning")
+    doc.notes(CONCLUSION_NOTE)
     doc.heading("Показники й ризики")
     rows: list[Sequence[str | Status]] = []
     for code, i in period.indices.items():
@@ -128,6 +153,7 @@ def employee_document(ctx: Context, profile: EmployeeProfile, period: EmployeePe
             for code, sources in period.factors.items()], (1, 1))
     else:
         doc.text("Факторів не виявлено.")
+    _advice(doc, advice, "За поточними факторами рекомендацій немає.")
     _employee_history(doc, history)
     flags = [f.message for f in profile.flags if f.survey_code == ctx.survey.code]
     incomplete = [i.title for i in period.indices.values() if STATUS_LABELS[i.status]]
@@ -283,17 +309,49 @@ def _factors(doc: Document, report: GroupReport) -> None:
     if not report.factors:
         doc.text("Факторів, які можна показати, немає.")
     else:
-        doc.image(charts.factor_bars(report.factors))
+        if any(not f.majority for f in report.factors):
+            doc.image(charts.factor_bars(report.factors))
         sources = [] if any(f.by_source is None for f in report.factors) else list(FactorSource)
         n = len(sources)
         doc.table(
             ("Фактор", "Осіб", "Частка", *(SOURCE_LABELS[s].capitalize() for s in sources),
              "Зміна", "Статус"),
-            [[f.label, f"{f.count} з {f.base}", pct(f.share),
+            [[f.label, factor_people(f), factor_share(f),
               *(str((f.by_source or {}).get(s, 0)) for s in sources), *_change_cells(f.change)[1:]]
              for f in report.factors],
-            (42, 20, 18, *[22] * n, 23, 32), numeric=range(1, 4 + n))
-    doc.notes(*([SMALL_FACTORS_NOTE] if report.small_factors_hidden else []), FACTORS_NOTE)
+            (42, 20, 18, *[20] * n, 23, 32), numeric=range(1, 4 + n))
+    doc.notes(*factor_notes_list(report))
+
+
+def _advice(doc: Document, advice: Sequence[Advice] | None, nothing: str) -> None:
+    if advice is None:
+        return
+    doc.heading("Рекомендації")
+    for a in advice:
+        doc.facts([("Тема", f"{a.title}. Пріоритет: {PRIORITY_LABELS[a.priority]}"),
+                   *advice_facts(a)])
+    if not advice:
+        doc.text(nothing)
+    doc.notes(f"{ADVICE_NOTE} Версія бібліотеки: {get_library().version}.")
+
+
+def _initiatives(doc: Document, initiatives: Sequence[InitiativeView] | None) -> None:
+    if initiatives is None:
+        return
+    doc.heading("HR-ініціативи")
+    if not initiatives:
+        doc.text("Ініціатив, початих до цього опитування, немає.")
+        return
+    for view in initiatives:
+        doc.facts([("Ініціатива", view.data.title), *initiative_facts(view)[1:]])
+        if view.message:
+            doc.text(view.message)
+        if view.outcomes:
+            doc.table(("Показник", "До", "Після", "Зміна", "Статус"), [
+                [o.title, pct(o.before), pct(o.after), points(o.change.delta) if o.change else DASH,
+                 _change_status(o.change) if o.change else o.message or DASH]
+                for o in view.outcomes], (60, 20, 20, 25, 45), numeric=(1, 2, 3))
+    doc.notes(INITIATIVE_NOTE, "Статус і коментар наведено на дату створення звіту.")
 
 
 def _teams(doc: Document, teams: Sequence[TeamResult]) -> None:

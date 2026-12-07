@@ -91,9 +91,9 @@ def team_heatmap(teams: Iterable[TeamResult]) -> go.Figure:
 
 
 def factor_bars(factors: Sequence[FactorStat], title: str, limit: int = 10) -> go.Figure:
-    if not factors:
-        return empty("Факторів, які можна показати, немає.")
-    top = factors[:limit]
+    top = [f for f in factors if f.share is not None][:limit]
+    if not top:
+        return empty("Факторів із точною часткою, які можна показати, немає.")
     fig = go.Figure(go.Bar(
         y=[escape(f.label) for f in top], x=[f.share for f in top], orientation="h", width=0.6,
         marker={"color": BLUE, "cornerradius": 4}, text=[f"{number(f.share, 0)}%" for f in top],

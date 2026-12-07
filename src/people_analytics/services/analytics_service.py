@@ -15,7 +15,7 @@ from datetime import date
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session, joinedload, sessionmaker
+from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 
 from people_analytics.db.base import EventOutcome, EventSource, FlagSeverity, MetricStatus
 from people_analytics.db.models import (
@@ -29,6 +29,8 @@ from people_analytics.db.models import (
     Survey,
     SurveyResponse,
     Team,
+    TextAnalysis,
+    TextClassification,
 )
 from people_analytics.db.repositories import TeamRepository
 from people_analytics.db.session import session_scope
@@ -55,8 +57,11 @@ from people_analytics.services.aggregation import (
     percent,
     same_formula,
 )
+from people_analytics.services.conclusion_service import Conclusion, conclude
 from people_analytics.services.dynamics_service import Change, Reason, compare
 from people_analytics.services.metrics_service import IndexValue, stored_methodology
+from people_analytics.services.nlp_service import TextResult, get_analyzer, stored_result
+from people_analytics.services.recommendation_config import get_library
 from people_analytics.services.risk_service import (
     FactorMap,
     FactorSource,
@@ -155,6 +160,7 @@ class EmployeePeriod:
     position: str | None
     indices: Mapping[str, EmployeeIndex]
     factors: FactorMap
+    conclusion: Conclusion
 
 
 @dataclass(frozen=True)
@@ -203,6 +209,7 @@ class AnswerInfo:
     question: str
     answer: str | None  # as the employee gave it, not a score; None if skipped
     is_text: bool
+    analysis: TextResult | None = None  # open answers only; contains quotes
 
 
 @dataclass(frozen=True)
@@ -409,7 +416,8 @@ class AnalyticsService:
             return build_report(
                 current, previous, strict=strict,
                 coverage=_coverage(session, survey, team_id) if whole else None,
-                previous_coverage=_coverage(session, old, team_id) if old and whole else None)
+                previous_coverage=_coverage(session, old, team_id) if old and whole else None,
+                share_bounds=get_library().share_bounds)
 
         return anonymity_guard(current.n, build, min_size=current.min_size, total=current.total)
 
@@ -424,7 +432,8 @@ class AnalyticsService:
             survey=_survey_info(survey), methodology=methodology,
             respondents=tuple(r for r in respondents if filters.matches(r)),
             total=len(respondents),  # one questionnaire per employee and survey
-            min_size=max(self.settings.min_group_size, methodology.dynamics.min_group_size))
+            min_size=max(self.settings.min_group_size, methodology.dynamics.min_group_size),
+            text_questions=get_analyzer().present_questions & methodology.questions.keys())
 
     # -- factors ---------------------------------------------------------------------
 
@@ -656,9 +665,25 @@ def _respondents(session: Session, *where: Any) -> list[Respondent]:
             .where(SurveyResponse.submission_id.in_(ids),
                    Question.scale_type == "multi_choice")):
         choices.setdefault(submission_id, {})[code] = tuple(chosen)
+    texts: dict[int, set[str]] = {}
+    versions: dict[int, set[str]] = {}
+    for submission_id, version, factor in session.execute(
+            select(SurveyResponse.submission_id, TextAnalysis.algorithm_version,
+                   TextClassification.factor)
+            .join(TextAnalysis, TextAnalysis.response_id == SurveyResponse.id)
+            .join(Question, SurveyResponse.question_id == Question.id)
+            .outerjoin(TextClassification, and_(
+                TextClassification.analysis_id == TextAnalysis.id,
+                TextClassification.needs_review.is_(False)))
+            .where(SurveyResponse.submission_id.in_(ids),
+                   Question.code.in_(get_analyzer().present_questions))):
+        versions.setdefault(submission_id, set()).add(version)
+        if factor:
+            texts.setdefault(submission_id, set()).add(factor)
     return [Respondent(s.employee_id, s.id, s.submitted_at, s.team_id_snapshot,
                        s.position_snapshot, s.job_level_snapshot, s.tenure_years_snapshot,
-                       indices.get(s.id, {}), choices.get(s.id, {}))
+                       indices.get(s.id, {}), choices.get(s.id, {}),
+                       frozenset(texts.get(s.id, ())), frozenset(versions.get(s.id, ())))
             for s in session.scalars(select(Submission).where(*where).order_by(Submission.id))]
 
 
@@ -696,7 +721,8 @@ def _coverage(session: Session, survey: Survey, team_id: int | None) -> float | 
 
 
 def _factors(m: Methodology, r: Respondent, exclude: Iterable[str] = ()) -> FactorMap:
-    return submission_factors(m, r.indices, r.choices, exclude_indices=exclude)
+    return submission_factors(m, r.indices, r.choices, exclude_indices=exclude,
+                              text_factors=r.text_factors)
 
 
 def _segment(title: str, m: Methodology, maps: list[FactorMap], min_size: int,
@@ -773,6 +799,7 @@ def _employee_periods(session: Session, employee_id: int) -> tuple[EmployeePerio
     teams = _team_names(session)
     periods: list[EmployeePeriod] = []
     previous: tuple[Respondent, Methodology] | None = None
+    texts = _text_results(session, employee_id)
     for r, survey in _employee_history(session, employee_id):
         m = stored_methodology(survey.methodology_version)
         indices = {}
@@ -785,10 +812,26 @@ def _employee_periods(session: Session, employee_id: int) -> tuple[EmployeePerio
                 code, index.title, index.direction, result.value, result.status, result.n_valid,
                 result.n_total, is_problem(m, code, result.value), level.code if level else None,
                 level.label if level else None, _employee_change(code, r, m, previous))
-        periods.append(EmployeePeriod(_survey_info(survey), r.submitted_at, teams[r.team_id],
-                                      r.position, indices, _factors(m, r)))
+        factors = _factors(m, r)
+        periods.append(EmployeePeriod(
+            _survey_info(survey), r.submitted_at, teams[r.team_id], r.position, indices, factors,
+            conclude(m, r.indices, factors, texts.get(r.submission_id, {}))))
         previous = (r, m)
     return tuple(periods)
+
+
+def _text_results(session: Session, employee_id: int) -> dict[int, dict[str, TextResult | None]]:
+    """Submission → question code → stored analysis; the latest one if there are several."""
+    results: dict[int, dict[str, TextResult | None]] = {}
+    for submission_id, code, analysis in session.execute(
+            select(SurveyResponse.submission_id, Question.code, TextAnalysis)
+            .join(TextAnalysis, TextAnalysis.response_id == SurveyResponse.id)
+            .join(Question, SurveyResponse.question_id == Question.id)
+            .join(Submission, SurveyResponse.submission_id == Submission.id)
+            .where(Submission.employee_id == employee_id)
+            .options(selectinload(TextAnalysis.factors)).order_by(TextAnalysis.id)):
+        results.setdefault(submission_id, {})[code] = stored_result(analysis)
+    return results
 
 
 def _job_level_labels(m: Methodology) -> dict[str, str]:
@@ -815,13 +858,15 @@ def _answer_periods(session: Session, employee_id: int,
     for response in session.scalars(stmt):
         given.setdefault(response.submission_id, {})[response.question.code] = response
     periods = []
+    texts = _text_results(session, employee_id) if include_text else {}
     for r, survey in _employee_history(session, employee_id):
         m = stored_methodology(survey.methodology_version)
         answers = given.get(r.submission_id, {})
+        analyses = texts.get(r.submission_id, {})
         periods.append(AnswerPeriod(_survey_info(survey), tuple(
             AnswerInfo(q.id, m.blocks[q.block], q.text,
                        _answer_label(q, answers[q.id]) if q.id in answers else None,
-                       q.scale.type == "text")
+                       q.scale.type == "text", analyses.get(q.id))
             for q in m.questions.values() if include_text or q.scale.type != "text")))
     return tuple(periods)
 

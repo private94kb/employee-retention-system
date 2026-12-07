@@ -43,7 +43,12 @@ from people_analytics.db.models import (
 )
 from people_analytics.db.repositories import MethodologyRepository
 from people_analytics.db.session import session_scope
-from people_analytics.methodology import Methodology, load_methodology, normalize_label
+from people_analytics.methodology import (
+    Methodology,
+    is_blank,
+    load_methodology,
+    normalize_label,
+)
 from people_analytics.security import audit
 from people_analytics.security.access_control import (
     Permission,
@@ -59,6 +64,7 @@ from people_analytics.services.file_reader import (
     parse_content,
 )
 from people_analytics.services.metrics_service import store_metrics
+from people_analytics.services.nlp_service import store_text_analyses, unanalyzed
 from people_analytics.services.validation_service import (
     LOSSY_EFFECTS,
     Effect,
@@ -76,6 +82,7 @@ from people_analytics.settings import Settings, get_settings
 
 ALREADY_IMPORTED = "already_imported"
 STORED_FILE_RE = re.compile(r"^import_[0-9a-f]{32}\.(xlsx|xls|csv)$")
+VERSION_RE = re.compile(r"v[0-9]{1,4}")
 REPORT_HEADER = ("Рівень", "Аркуш", "Рядок", "Колонка", "Значення", "Опис", "Як виправити")
 SEVERITY_LABELS = {Severity.CRITICAL: "Критична", Severity.WARNING: "Некритична"}
 MAX_REPORT_VALUE = 200
@@ -129,6 +136,7 @@ class ImportPreview:
     new_teams: list[str] = field(default_factory=list)
     new_surveys: list[str] = field(default_factory=list)
     content: bytes | None = field(default=None, repr=False)  # only if a copy is to be kept
+    methodology: Methodology | None = field(default=None, repr=False)  # stated by the file
 
     @property
     def issues(self) -> list[ImportIssue]:
@@ -188,6 +196,19 @@ class ImportService:
         self.methodology = methodology or load_methodology(self.settings.methodology_path)
         self.today = today
 
+    def _methodology_for(self, stated: Any) -> Methodology:
+        """The version stated by the file, so that old questionnaires can still be imported.
+
+        Anything but the name of an existing version gives the active one; the validator then
+        reports the mismatch.
+        """
+        version = "" if is_blank(stated) else str(stated).strip()
+        if version != self.methodology.version and VERSION_RE.fullmatch(version):
+            path = self.settings.methodology_file(version)
+            if path.is_file():
+                return load_methodology(path)
+        return self.methodology
+
     def _authorize(self, principal: Principal | None, operation: str) -> None:
         try:
             require(principal, Permission.IMPORT_DATA)
@@ -221,7 +242,8 @@ class ImportService:
             return preview
 
         issues: list[ImportIssue] = []
-        validator = WorkbookValidator(self.methodology, self.today())
+        preview.methodology = self._methodology_for(raw.info.get(ds.INFO_METHODOLOGY_VERSION))
+        validator = WorkbookValidator(preview.methodology, self.today())
         kind = validator.dataset_type(raw, dataset_type, issues)
         try:
             pseudonymizer = get_pseudonymizer(self.settings, demo=kind is not DatasetType.REAL)
@@ -264,8 +286,9 @@ class ImportService:
                 f"(імпорт № {previous.id}).",
                 "Якщо повторний імпорт справді потрібен, підтвердьте його окремо."))
 
-        version = MethodologyRepository(session).get(self.methodology.version)
-        if version is not None and version.item_set_hash != self.methodology.item_set_hash():
+        methodology = preview.methodology or self.methodology
+        version = MethodologyRepository(session).get(methodology.version)
+        if version is not None and version.item_set_hash != methodology.item_set_hash():
             issues.append(ImportIssue(
                 "methodology_mismatch", Effect.BLOCKS_FILE,
                 f"Методика {version.version} у базі відрізняється від файлу конфігурації.",
@@ -449,11 +472,12 @@ class ImportService:
 
         log.stored_path = stored.name if stored else None
         session.flush()
-        self._insert(session, log, submissions, events, is_demo=data.dataset_type
-                     is DatasetType.DEMO)
+        self._insert(session, log, submissions, events, preview.methodology or self.methodology,
+                     is_demo=data.dataset_type is DatasetType.DEMO)
         # Same transaction: a stored questionnaire always has its indices (TZ §19, scenario 1).
         calculated = store_metrics(session, session.scalars(
             select(Submission.id).where(Submission.import_id == log.id)).all())
+        analyzed = store_text_analyses(session, unanalyzed(import_id=log.id))
 
         successful = len(submissions) + len(events)
         failed = data.rows_with(Effect.REJECTS_ROW)
@@ -465,7 +489,7 @@ class ImportService:
             "skipped_rows": skipped, "replaced_rows": len(replaced), "replaced": replaced,
             "sheets": data.sheet_rows, "issues": count_codes(data.issues),
             "new_teams": check.new_teams, "new_surveys": check.new_surveys,
-            "calculated_submissions": calculated,
+            "calculated_submissions": calculated, "analyzed_texts": analyzed,
             "reimport": any(i.code == ALREADY_IMPORTED for i in check.issues),
         }
         self._audit(session, principal, log,
@@ -490,9 +514,10 @@ class ImportService:
         return journal
 
     def _insert(self, session: Session, log: ImportLog, submissions: list[ParsedSubmission],
-                events: list[ParsedEvent], *, is_demo: bool) -> None:
+                events: list[ParsedEvent], methodology: Methodology, *, is_demo: bool) -> None:
         version = MethodologyRepository(session).register(
-            self.methodology, self.settings.methodology_path.read_text(encoding="utf-8"))
+            methodology, self.settings.methodology_file(methodology.version).read_text(
+                encoding="utf-8"))
         questions = {q.code: q.id for q in version.questions}
         teams = {normalize_label(t.name): t for t in session.scalars(select(Team))}
         employees = {e.pseudonymous_id: e for e in session.scalars(select(Employee))}

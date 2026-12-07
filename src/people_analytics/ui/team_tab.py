@@ -56,5 +56,4 @@ def hidden_distribution_note(report: GroupReport) -> str:
 
 
 def factor_notes(report: GroupReport) -> str:
-    return (c.muted(c.SMALL_FACTORS_NOTE) if report.small_factors_hidden else "") + c.muted(
-        c.FACTORS_NOTE)
+    return "".join(map(c.muted, c.factor_notes_list(report)))

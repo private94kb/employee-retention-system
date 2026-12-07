@@ -173,6 +173,16 @@ OPEN7_ANSWERS = ("Так, навантаження трохи зменшилос
                  "Стало гірше, завдань ще більше.", "Так, з'явився новий менеджер і стало краще.",
                  "Частково, але основні проблеми залишилися.")
 EMPTY_ANSWERS = ("немає", "-", "Нічого")
+# Current state (OPEN_8). A negative text is completed with the causes of the respondent.
+STATE_TEXTS = {
+    "good": ("Почуваюся добре, робота подобається.",
+             "Загалом усе добре, задоволений(-а) роботою і командою.",
+             "Мені комфортно, маю підтримку й цікаві завдання."),
+    "mixed": ("Буває по-різному: робота цікава, але інколи важко.",
+              "Загалом нормально, але є напруження."),
+    "poor": ("Почуваюся погано.", "Зараз мені важко.", "Почуваюся виснажено."),
+}
+STATE_MISMATCHES = 6  # texts that deliberately contradict the scales
 
 
 @dataclass
@@ -363,7 +373,29 @@ class DemoGenerator:
         row.update(open_answers)
         row["_intent"] = intent
         row["_factors"] = factors
+        row["_state"] = ("poor" if burnout > 0.6 else
+                         "good" if burnout < 0 and sum(domains.values()) > 0 else "mixed")
         return row
+
+    def _add_current_state(self, rows: list[dict[str, Any]]) -> None:
+        """Answers to OPEN_8. An own random stream keeps all other DEMO data unchanged."""
+        if "OPEN_8" not in self.m.questions:
+            return
+        rng = np.random.default_rng([self.seed, 8])
+        clear = [i for i, r in enumerate(rows) if r["_state"] != "mixed"]
+        opposite = {int(i) for i in rng.choice(clear, size=STATE_MISMATCHES, replace=False)}
+        for i, row in enumerate(rows):
+            state = row["_state"]
+            if i in opposite:
+                state = "poor" if state == "good" else "good"
+            elif rng.random() >= 0.6:
+                row["OPEN_8"] = None
+                continue
+            text = str(rng.choice(STATE_TEXTS[state]))
+            if state != "good":
+                text += " " + str(rng.choice(FACTOR_TEXTS[row["_factors"][0]]["cause"]))
+            row["OPEN_8"] = text
+        self.anomalies["text_scale_mismatch"] = STATE_MISMATCHES
 
     # -- simulation ------------------------------------------------------------------
 
@@ -503,10 +535,12 @@ class DemoGenerator:
             terminations += self._between_waves(wave, intents)
 
         retro = self._retro_events(first_wave_rows)
+        self._add_current_state(responses)
         responses = self._plant_contradictions(responses)
         for row in responses:
             row.pop("_intent", None)
             row.pop("_factors", None)
+            row.pop("_state", None)
 
         hires = sum(1 for e in self.employees.values() if e.hire_date > first_wave)
         info = {

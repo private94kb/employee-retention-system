@@ -25,6 +25,8 @@ from people_analytics.ui.dynamics_tab import DynamicsPage
 from people_analytics.ui.employee_tab import EmployeePage
 from people_analytics.ui.factors_tab import FactorsPage
 from people_analytics.ui.import_tab import ImportPage
+from people_analytics.ui.initiatives_tab import ALL_TEAMS, InitiativesPage
+from people_analytics.ui.recommendations_tab import RecommendationsPage
 from people_analytics.ui.reports_tab import ReportsPage
 from people_analytics.ui.risks_tab import RiskPage
 from people_analytics.ui.team_tab import TeamPage
@@ -41,13 +43,16 @@ class AppLayout:
         self.imports = ImportPage(ctx)
         self.employee = EmployeePage(ctx)
         self.reports = ReportsPage(ctx)
+        self.recommendations = RecommendationsPage(ctx)
+        self.initiatives = InitiativesPage(ctx)
         self.risks = (
             RiskPage(ctx, "attrition", "Ризик відтоку", "attrition_intent", c.INTENT_NOTE),
             RiskPage(ctx, "burnout", "Ризик вигорання", "burnout", c.BURNOUT_NOTE))
         # The order of TZ §13.2.
         self.pages: tuple[Page, ...] = (
             self.dashboard, self.imports, CompanyPage(ctx), TeamPage(ctx), self.employee,
-            *self.risks, FactorsPage(ctx), DynamicsPage(ctx), self.reports)
+            *self.risks, FactorsPage(ctx), DynamicsPage(ctx), self.recommendations,
+            self.initiatives, self.reports)
 
     # -- handlers --------------------------------------------------------------------
 
@@ -117,6 +122,21 @@ class AppLayout:
         return [employee, *self.employee.profile(
             principal, self.ctx.query(principal, *selection), employee)]
 
+    def create_initiative(self, principal: Principal, scope: int | None, theme: str | None,
+                          *selection: Any) -> list[Any]:
+        """Make an initiative from the chosen advice and open it for editing."""
+        query = self.ctx.query(principal, *selection)
+        created = self.recommendations.create(principal, query, scope, theme)
+        assert query is not None  # checked by ``create``
+        page = self.initiatives
+        gr.Info("Ініціативу створено з поради. Доповніть її дані та збережіть.", title="Готово")
+        return [gr.update(selected=page.key), page.key, ALL_TEAMS,
+                *page.render(principal, query, ALL_TEAMS, created)]
+
+    def save_initiative(self, principal: Principal, *values: Any) -> list[Any]:
+        selection, form = values[:5], values[5:]
+        return self.initiatives.save(principal, self.ctx.query(principal, *selection), *form)
+
     # -- construction ----------------------------------------------------------------
 
     def build(self) -> gr.Blocks:
@@ -172,6 +192,8 @@ class AppLayout:
                       **render)
 
             self._connect_people(tabs, active, selection, quiet)
+            self._connect_initiatives(tabs, active, selection, renders[self.initiatives.key],
+                                      quiet)
             self._connect_import(refresh, renders[self.imports.key], quiet)
             self.reports.button.click(
                 handler(self.reports.generate), [*self.reports.inputs, *selection],
@@ -186,6 +208,16 @@ class AppLayout:
         for risk in self.risks:
             risk.people.select(self.ctx.handler(self.open_profile, select=True), selection,
                                [tabs, active, *page.inputs, *page.outputs], **quiet)
+
+    def _connect_initiatives(self, tabs: gr.Tabs, active: gr.State, selection: list[Any],
+                             render: dict[str, Any], quiet: dict[str, Any]) -> None:
+        advice, page = self.recommendations, self.initiatives
+        advice.button.click(
+            self.ctx.handler(self.create_initiative), [advice.scope, advice.theme, *selection],
+            [tabs, active, page.team_filter, *page.outputs], **quiet)
+        page.save_button.click(self.ctx.handler(self.save_initiative),
+                               [*selection, *page.inputs, *page.fields], page.saved_outputs,
+                               **quiet).success(**render)
 
     def _connect_import(self, refresh: dict[str, Any], render: dict[str, Any],
                         quiet: dict[str, Any]) -> None:

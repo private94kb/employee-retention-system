@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 from people_analytics import data_schema as ds
 from people_analytics.demo.synthetic import WAVES, DemoGenerator, write_demo, write_template
 from people_analytics.methodology import load_methodology
+from people_analytics.settings import get_settings
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +55,7 @@ def test_demo_marking(demo_path, demo_wb):
     info = {r["key"]: r["value"] for r in sheet_rows(demo_wb[ds.SHEET_INFO])}
     assert info[ds.INFO_DATASET_TYPE] == ds.DATASET_DEMO
     assert "DEMO" in info["warning"]
-    assert info[ds.INFO_METHODOLOGY_VERSION] == "v1"
+    assert info[ds.INFO_METHODOLOGY_VERSION] == "v2"
     assert "DEMO" in demo_wb.properties.title
     assert "DEMO" in demo_wb.properties.keywords
     custom = {p.name: p.value for p in demo_wb.custom_doc_props}
@@ -109,6 +110,18 @@ def test_open_answers_present(dataset):
     texts = [r["OPEN_2"] for r in dataset.responses if r["OPEN_2"]]
     assert len(texts) > 20
     assert any("і" in t or "ї" in t for t in texts)  # Ukrainian text
+
+
+def test_current_state_question_does_not_change_other_demo_data(m):
+    old = load_methodology(get_settings().methodology_file("v1"))
+    before, after = DemoGenerator(old, seed=42).generate(), DemoGenerator(m, seed=42).generate()
+    assert not any("OPEN_8" in r for r in before.responses)
+    assert [{k: v for k, v in r.items() if k != "OPEN_8"} for r in after.responses] == (
+        before.responses)
+    assert (after.retro, after.terminations) == (before.retro, before.terminations)
+    answered = sum(bool(r["OPEN_8"]) for r in after.responses)
+    assert 0.5 < answered / len(after.responses) < 0.7
+    assert after.info["anomaly_text_scale_mismatch"] == 6
 
 
 def test_generation_is_reproducible(m):

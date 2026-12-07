@@ -1,8 +1,8 @@
 """Security journal (TZ §16.7).
 
-Logged: logins and failed logins, imports, exports, reports, settings and permission changes,
-model training and status changes, identity lookups, denied access. Never logged: passwords,
-secrets, answer texts. ``details`` is sanitised recursively before it is stored.
+Logged: logins and failed logins, imports, exports, reports, HR initiatives, settings and
+permission changes, model training and status changes, identity lookups, denied access. Never
+logged: passwords, secrets, answer texts. ``details`` is sanitised recursively before it is stored.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ class AuditAction(enum.StrEnum):
     IMPORT = "import"
     EXPORT = "export"
     REPORT = "report"
+    INITIATIVE = "initiative"
     SETTINGS_CHANGE = "settings_change"
     USER_CREATE = "user_create"
     USER_UPDATE = "user_update"

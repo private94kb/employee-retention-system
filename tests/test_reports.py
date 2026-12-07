@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+from dataclasses import replace
 from datetime import date, datetime
 from math import isnan
 
@@ -11,8 +12,20 @@ import pytest
 from pypdf import PdfReader
 from sqlalchemy import select
 
-from people_analytics.db.models import AuditLog, Employee, Submission, SurveyResponse
-from people_analytics.presentation import DISTRIBUTION_HIDDEN
+from people_analytics.db.base import InitiativeStatus
+from people_analytics.db.models import (
+    AuditLog,
+    Employee,
+    HRInitiative,
+    Submission,
+    SurveyResponse,
+)
+from people_analytics.presentation import (
+    CONCLUSION_NOTE,
+    CONTRADICTION,
+    DISTRIBUTION_HIDDEN,
+    INITIATIVE_NOTE,
+)
 from people_analytics.reports import charts, content
 from people_analytics.reports.document import Document, Status
 from people_analytics.security.access_control import Permission, PermissionDenied, Principal
@@ -21,6 +34,7 @@ from people_analytics.services.analytics_service import (
     InvalidRequestError,
     NotFoundError,
 )
+from people_analytics.services.initiative_service import InitiativeData
 from people_analytics.services.reporting_service import (
     Audience,
     ReportingService,
@@ -75,7 +89,7 @@ def test_team_report_for_hr(world):
     for expected in (
             "Командний звіт: Відділ Її", content.HR_TEAM_LABEL, "01.06.2026 · S2",
             "Респондентів 12", "Охоплення 100,0%", "Порівняння 01.03.2026 · S1",
-            "Методика People Analytics, версія 1 (v1)", "07.12.2026 09:05",
+            "Методика People Analytics, версія 2 (v2)", "07.12.2026 09:05",
             "Задоволеність завданнями 63,0% 84,0% −21,0 в. п. ✖ Погіршення",
             "Високий 1 8,3%", "Компенсація 11 з 12 91,7%", "не можуть бути єдиною підставою"):
         assert expected in text, expected
@@ -85,12 +99,12 @@ def test_team_report_for_hr(world):
 
 
 def test_pages_are_numbered_and_labelled_and_fonts_embedded(world):
-    reader = PdfReader(io.BytesIO(team(world, HR).content))
+    reader = PdfReader(io.BytesIO(team(world, HR, audience=Audience.HR).content))
     total = len(reader.pages)
     assert total > 1
     for i, page in enumerate(reader.pages, start=1):
         text = words(page.extract_text())
-        assert f"Сторінка {i} з {total}" in text and content.MANAGER_LABEL in text
+        assert f"Сторінка {i} з {total}" in text and content.HR_TEAM_LABEL in text
         assert "People Analytics & Risk Prediction System" in text
         used = [f.get_object() for f in page["/Resources"]["/Font"].values()]
         assert any("DejaVuSans" in str(f["/BaseFont"]) and "/FontFile2" in f["/FontDescriptor"]
@@ -148,6 +162,7 @@ def test_manager_report_hides_small_cells(world):
     assert content.MANAGER_LABEL in text and DISTRIBUTION_HIDDEN in text
     assert "Високий 1" not in text and "Емоційне виснаження" not in text
     assert "Згадали в анкеті" not in text and "E-a" not in text
+    assert "Компенсація більшість більшість" in text and "91,7%" not in text
 
 
 def test_hr_prepares_exactly_the_version_of_the_manager(world):
@@ -228,6 +243,66 @@ def test_open_answers_never_get_into_a_report(world):
                    world.reports.organization_report(HR, survey),
                    world.reports.employee_report(HR, "E-a0", survey)):
         assert secret not in read(report)
+
+
+# --------------------------------------------------------------------------- stage 7
+
+
+def initiative(world, **changes):
+    data = InitiativeData(
+        title="Прозорі <b>правила</b>", description="Опис", team_id=world.team("Відділ Її").id,
+        start_date=date(2026, 3, 10), end_date=date(2026, 4, 1), metrics=("task",),
+        status=InitiativeStatus.COMPLETED)
+    return world.reports.initiatives.create(HR, replace(data, **changes), is_demo=False)
+
+
+def test_advice_is_in_all_reports(world):
+    survey = world.survey("S2").id
+    world.answer("S1", "Відділ Її", "z", 50, main=["team"])
+    world.save()
+    for report in (team(world, HR, audience=Audience.HR), team(world, world.manager("Відділ Її")),
+                   world.reports.organization_report(HR, survey)):
+        text = read(report)
+        assert "Тема Компенсація. Пріоритет: " in text
+        organization = "Організаційний звіт" in text  # 11 of 15 there, 11 of 12 in the team
+        assert ("Пояснити принципи й графік" if organization
+                else "Розглянути порівняння з ринком") in text and "rec-uk-1" in text
+    assert "більшості респондентів" in read(team(world, HR))
+    person = read(world.reports.employee_report(HR, "E-z", world.survey("S1").id))
+    assert "Розпитати, у яких ситуаціях" in person and "rec-uk-1" in person
+
+
+def test_initiatives_in_the_team_report(world):
+    initiative(world)
+    initiative(world, title="Пізніша", start_date=date(2026, 8, 1), end_date=date(2026, 8, 2))
+    initiative(world, title="Для всіх", team_id=None)
+    text = read(team(world, world.manager("Відділ Її")))
+    assert "Прозорі <b>правила</b>" in text and INITIATIVE_NOTE in text
+    assert "Задоволеність завданнями 84,0% 63,0% −21,0 в. п. ✖ Погіршення" in text
+    assert "Пізніша" not in text and "Для всіх" not in text
+    assert text == read(team(world, HR))
+    early = read(team(world, HR, survey="S1"))
+    assert "Ініціатив, початих до цього опитування, немає" in early
+    assert "Пізніша" in read(team(world, HR, survey="S3"))
+
+
+def test_employee_code_in_an_initiative_stops_an_anonymous_report(world):
+    row = world.session.get(HRInitiative, initiative(world))
+    row.description = "E-" + "0a" * 10  # past the check of the form
+    world.session.commit()
+    with pytest.raises(RuntimeError):
+        team(world, world.manager("Відділ Її"))
+
+
+def test_conclusion_without_quotes(world):
+    world.answer("S1", "Відділ Її", "z", 50, burnout=100, main=["compensation"])
+    world.text("S1", "z", OPEN_8="Почуваюся добре.", OPEN_2="Зарплата низька.",
+               OPEN_4="Часті переробки.")
+    world.save()
+    text = read(world.reports.employee_report(HR, "E-z", world.survey("S1").id))
+    for expected in ("Стан поганий", CONTRADICTION, CONCLUSION_NOTE, "(минула ситуація)"):
+        assert expected in text, expected
+    assert "переробки" not in text and "Зарплата" not in text
 
 
 # --------------------------------------------------------------------------- layout

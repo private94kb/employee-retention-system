@@ -38,6 +38,7 @@ from people_analytics.db.models import (
     Survey,
     SurveyResponse,
     Team,
+    TextAnalysis,
     User,
 )
 from people_analytics.db.repositories import TeamRepository
@@ -54,6 +55,7 @@ from people_analytics.security.pseudonymization import Pseudonymizer, get_pseudo
 from people_analytics.services import import_service as imp
 from people_analytics.services.import_service import DuplicatePolicy, ImportBlockedError
 from people_analytics.services.validation_service import Effect, Severity
+from people_analytics.settings import get_settings
 
 TODAY = date(2026, 12, 6)
 DATA_TABLES = (Team, Employee, Survey, Submission, SurveyResponse, AttritionEvent,
@@ -446,6 +448,71 @@ def test_methodology_mismatch_blocks(service, hr, upload, methodology, info):
     preview = service.preview(hr, upload(make_book(methodology, [make_row(methodology)],
                                                    info=info)))
     assert "methodology_mismatch" in codes(preview) and not preview.can_commit
+
+
+def test_texts_are_analysed_in_the_transaction_of_the_import(
+        service, hr, db, upload, methodology, monkeypatch):
+    path = upload(make_book(methodology, [make_row(methodology, OPEN_8="Зарплата низька.")]))
+    before = counts(db)
+    monkeypatch.setattr(imp, "store_text_analyses", lambda *a: 1 / 0)
+    with pytest.raises(imp.ImportFailedError):
+        run(service, hr, path)
+    after = counts(db)
+    assert after["submissions"] == before["submissions"] == 0
+    monkeypatch.undo()
+    run(service, hr, path)
+    with db.session_factory() as s:
+        texts = sum(q.scale.type == "text" for q in methodology.questions.values())
+        assert s.scalar(select(func.count(TextAnalysis.id))) == texts
+        assert [f.factor for a in s.scalars(select(TextAnalysis)) for f in a.factors] == [
+            "compensation"]
+    # Replacing the questionnaire leaves no results of the old text.
+    path = upload(make_book(methodology, [make_row(methodology, OPEN_8="Усе добре.")]), "b.xlsx")
+    run(service, hr, path, policy="replace", confirm_replace=True)
+    with db.session_factory() as s:
+        assert s.scalar(select(func.count(TextAnalysis.id))) == texts
+        assert not any(a.factors for a in s.scalars(select(TextAnalysis)))
+
+
+@pytest.fixture(scope="module")
+def v1():
+    return load_methodology(get_settings().methodology_file("v1"))
+
+
+def test_old_file_is_imported_by_its_own_methodology(service, hr, db, upload, methodology, v1):
+    run(service, hr, upload(make_book(v1, [make_row(v1)]), "a.xlsx"))
+    # More answers to the same old survey, after the active version has been registered too.
+    run(service, hr, upload(make_book(methodology, [make_row(methodology, "DEMO-2",
+                                                             survey_id="S2")]), "b.xlsx"))
+    run(service, hr, upload(make_book(v1, [make_row(v1, "DEMO-3")]), "c.xlsx"))
+    with db.session_factory() as s:
+        versions = {x.code: x.methodology_version.version for x in s.scalars(select(Survey))}
+        assert versions == {"S1": "v1", "S2": "v2"}
+        assert s.scalar(select(func.count(Submission.id))) == 3
+        snapshot = s.scalars(select(MethodologyVersion).where(
+            MethodologyVersion.version == "v1")).one().yaml_snapshot
+    assert "OPEN_8" not in snapshot
+
+
+def test_survey_of_another_version_is_not_mixed(service, hr, upload, methodology, v1):
+    run(service, hr, upload(make_book(v1, [make_row(v1)]), "a.xlsx"))
+    preview = service.preview(hr, upload(make_book(
+        methodology, [make_row(methodology, "DEMO-2")]), "b.xlsx"))
+    assert "methodology_mismatch" in codes(preview) and not preview.can_commit
+
+
+@pytest.mark.parametrize("version", ["../v1", "v1/../v1", "v1.yaml", "v"])
+def test_version_in_a_file_is_not_a_path(service, hr, upload, methodology, v1, version):
+    preview = service.preview(hr, upload(make_book(
+        v1, [make_row(v1)], info={ds.INFO_METHODOLOGY_VERSION: version})))
+    assert "methodology_mismatch" in codes(preview) and not preview.can_commit
+
+
+def test_current_state_column_is_optional(service, hr, upload, methodology):
+    book = make_book(methodology, [make_row(methodology)])
+    sheet = book[ds.SHEET_RESPONSES]
+    sheet.delete_cols([c.value for c in sheet[1]].index("OPEN_8") + 1)
+    assert service.preview(hr, upload(book)).can_commit
 
 
 # --------------------------------------------------------------------------- rows and values
