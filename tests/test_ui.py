@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import gradio as gr
 import plotly.graph_objects as go
 import pytest
+from pypdf import PdfReader
 from sqlalchemy import func, select
 from starlette.middleware import Middleware
 from starlette.testclient import TestClient
@@ -24,6 +25,7 @@ from people_analytics.security.auth import make_gradio_auth
 from people_analytics.services.aggregation import LevelShare, SurveyInfo
 from people_analytics.services.analytics_service import PeriodResult
 from people_analytics.services.dynamics_service import Change, Reason, Trend
+from people_analytics.services.reporting_service import ReportUnavailableError
 from people_analytics.settings import Settings
 from people_analytics.ui import charts, context, import_tab, server
 from people_analytics.ui import components as c
@@ -123,9 +125,9 @@ def visible_tabs(app, principal):
 def test_tabs_by_role(app):
     assert visible_tabs(app, app.hr) == [
         "dashboard", "import", "company", "team", "employee", "attrition", "burnout", "factors",
-        "dynamics"]
+        "dynamics", "reports"]
     assert visible_tabs(app, app.manager) == [
-        "dashboard", "team", "attrition", "burnout", "factors", "dynamics"]
+        "dashboard", "team", "attrition", "burnout", "factors", "dynamics", "reports"]
     assert visible_tabs(app, app.admin) == ["dashboard"]
 
 
@@ -133,7 +135,8 @@ def test_every_page_fills_all_outputs_for_hr(app):
     marketing = team_id(app, "Маркетинг")
     inputs = {"team": [marketing], "employee": [0, ANY, ANY, ""], "attrition": [ORGANIZATION],
               "burnout": [marketing], "factors": [ORGANIZATION],
-              "dynamics": [ORGANIZATION, ["engagement", "burnout"]]}
+              "dynamics": [ORGANIZATION, ["engagement", "burnout"]],
+              "reports": ["team", marketing, "manager", None]}
     for p in app.layout.pages:
         result = render(app, app.hr, p.key, *inputs.get(p.key, []))
         assert len(result) == len(p.outputs), p.key
@@ -230,6 +233,7 @@ def test_manager_without_teams(app):
     nobody = Principal.build(app.manager.user_id, "manager_demo", Role.MANAGER)
     assert "не призначено" in render(app, nobody, "dashboard")[0]
     assert "не призначено" in render(app, nobody, "team", None)[0]
+    assert "не призначено" in render(app, nobody, "reports", "team", None, "manager", None)[0]
 
 
 # --------------------------------------------------------------------------- handler wrapper
@@ -416,6 +420,75 @@ def test_discard_upload_touches_only_the_cache(app, tmp_path):
     other.write_bytes(b"x")
     import_tab.discard_upload(str(other))
     assert other.exists()
+
+
+# --------------------------------------------------------------------------- PDF reports
+
+
+def test_demo_reports_through_the_page(app):
+    page, survey = app.layout.reports, surveys(app)[-1]
+    selection = (survey.id, 0, ANY, ANY, ANY)
+    marketing = team_id(app, "Маркетинг")
+
+    def text(update):
+        path = Path(update["value"])
+        assert update["visible"] and path.is_relative_to(app.settings.upload_cache_dir)
+        assert path.name.startswith("DEMO_")
+        return " ".join(" ".join(p.extract_text() for p in PdfReader(path).pages).split())
+
+    # A forged «full version» is refused, an ordinary request has no ids.
+    with pytest.raises(PermissionDenied):
+        page.generate(app.manager, "team", marketing, "hr", None, *selection)
+    manager = text(page.generate(app.manager, "team", marketing, "manager", None, *selection))
+    assert "Маркетинг" in manager and "DEMO: синтетичні дані" in manager
+    assert not PSEUDONYM.search(manager) and "Продажі" not in manager
+    with pytest.raises(ReportUnavailableError):
+        page.generate(app.manager, "team", team_id(app, "Юридичний відділ"), "manager", None,
+                      *selection)
+    with pytest.raises(PermissionDenied):
+        page.generate(app.manager, "team", team_id(app, "Продажі"), "manager", None, *selection)
+
+    organization = text(page.generate(app.hr, "organization", None, None, None, *selection))
+    burnout = app.ctx.analytics.organization_report(
+        app.hr, survey.id).summary.indices["burnout"]
+    assert (f"Ризик вигорання {c.pct(burnout.value)} {c.pct(burnout.change.previous)}"
+            in organization)
+    employee = app.ctx.analytics.list_employees(app.hr, survey.id)[0].pseudonymous_id
+    assert employee in text(page.generate(app.hr, "employee", None, None, employee, *selection))
+    for wrong in (("team", None), ("employee", None), (None, None)):
+        with pytest.raises(context.InvalidRequestError):
+            page.generate(app.hr, *wrong, None, None, *selection)
+    with pytest.raises(context.InvalidRequestError):
+        page.generate(app.hr, "team", marketing, "hr", None, None, 0, ANY, ANY, ANY)
+    assert not app.settings.exports_dir.exists() or not list(
+        app.settings.exports_dir.rglob("*.pdf"))
+
+
+def test_reports_page_controls(app):
+    marketing = team_id(app, "Маркетинг")
+    options = app.ctx.analytics.survey_options(app.hr, app.ctx.analytics.list_surveys(
+        app.hr)[-1].id)
+    page = app.layout.reports
+    assert [v for _, v in page.options(app.hr, options)[0]["choices"]] == [
+        "team", "organization", "employee"]
+    assert [v for _, v in page.options(app.manager, options)[0]["choices"]] == ["team"]
+
+    def visible(principal, *inputs, **kwargs):
+        result = render(app, principal, "reports", *inputs, **kwargs)
+        return result[0], [bool(u["visible"]) for u in result[1:]]
+
+    assert visible(app.manager, "team", marketing, "manager", None)[1] == [
+        True, True, False, False, False]
+    html, shown = visible(app.hr, "team", marketing, "hr", None)
+    assert shown == [True, True, True, False, False] and "Не передавайте" in html
+    assert "без фільтрів" in visible(app.hr, "team", marketing, "manager", None,
+                                     level="middle")[0]
+    assert visible(app.hr, "organization", None, "manager", None)[1] == [
+        True, False, False, False, False]
+    people = render(app, app.hr, "reports", "employee", None, "manager", None)[4]
+    assert people["visible"] and people["value"] == people["choices"][0][1]
+    with pytest.raises(PermissionDenied):
+        render(app, app.manager, "reports", "employee", None, "manager", None)
 
 
 # --------------------------------------------------------------------------- components, charts

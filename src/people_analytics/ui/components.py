@@ -5,43 +5,44 @@ Colour never stands alone: each status has a sign and a word (TZ §17.3, PLAN §
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from html import escape
 from typing import Any
 
+from people_analytics.presentation import (  # noqa: F401  (pages use some of them as ``c.…``)
+    BURNOUT_NOTE,
+    DASH,
+    DEMO_NOTE,
+    DIRECTION_LABELS,
+    DISTRIBUTION_HIDDEN,
+    ETHICS_NOTE,
+    FACTORS_NOTE,
+    INTENT_NOTE,
+    LEVEL_COLOR_NAMES,
+    SMALL_FACTORS_NOTE,
+    SOURCE_LABELS,
+    TREND_SIGNS,
+    filters_text,
+    index_notes_list,
+    number,
+    pct,
+    points,
+    problem_areas_text,
+    survey_label,
+)
 from people_analytics.security.access_control import SuppressedResult
 from people_analytics.services.aggregation import (
     FactorStat,
     GroupReport,
     IndexSummary,
     LevelShare,
-    SurveyInfo,
 )
-from people_analytics.services.analytics_service import GroupFilters
-from people_analytics.services.dynamics_service import REASON_MESSAGES, Change, Trend
+from people_analytics.services.dynamics_service import REASON_MESSAGES, Change
 from people_analytics.services.risk_service import FactorSource
-from people_analytics.ui.context import TENURE_BANDS, Query
+from people_analytics.ui.context import Query
 
-DASH = "—"
 NO_DATA = ("Даних ще немає. Після того як HR імпортує файл опитування, тут з'являться "
            "результати.")
-ETHICS_NOTE = ("Показники допомагають знайти проблеми й підтримати людей. Вони не є діагнозом і "
-               "не можуть бути єдиною підставою для кадрових рішень.")
-INTENT_NOTE = ("Це поточний індикатор наміру за відповідями анкети, а не прогноз фактичного "
-               "звільнення.")
-BURNOUT_NOTE = "Це оцінка за відповідями анкети, а не медичний діагноз."
-# The same text for a small level and for a single common one: the reason itself would be a hint.
-DISTRIBUTION_HIDDEN = ("Розподіл за рівнями приховано, щоб за ним не можна було оцінити ризик "
-                       "окремих людей.")
-DIRECTION_LABELS = {"higher_is_better": "більше — краще", "lower_is_better": "менше — краще"}
-TREND_SIGNS = {Trend.IMPROVED: "✔", Trend.WORSENED: "✖", Trend.STABLE: "●"}
-SOURCE_LABELS = {
-    FactorSource.INDEX: "за індексами",
-    FactorSource.MENTION: "згадали в анкеті",
-    FactorSource.MAIN: "назвали головним",
-}
-
 CSS = """
 .pa-banner{border:1px solid var(--border-color-primary);border-left:4px solid #257de0;
   border-radius:6px;padding:8px 12px;margin:6px 0;background:var(--block-background-fill)}
@@ -76,35 +77,6 @@ footer{display:none!important}
 
 def esc(value: Any) -> str:
     return DASH if value is None or value == "" else escape(str(value))
-
-
-# --------------------------------------------------------------------------- numbers
-
-
-def number(value: float | None, digits: int = 1) -> str:
-    if value is None:
-        return DASH
-    text = f"{value:.{digits}f}"
-    if float(text) == 0:
-        text = text.lstrip("-")
-    return text.replace("-", "−").replace(".", ",")
-
-
-def pct(value: float | None) -> str:
-    return DASH if value is None else number(value) + "%"
-
-
-def points(delta: float | None) -> str:
-    """Change in percentage points (TZ §8.2)."""
-    if delta is None:
-        return DASH
-    text = number(delta)
-    return ("+" if delta > 0 and text.strip("0,") else "") + text + " в. п."
-
-
-def survey_label(survey: SurveyInfo) -> str:
-    name = survey.code if survey.name == survey.code else f"{survey.code} ({survey.name})"
-    return f"{survey.survey_date:%d.%m.%Y} · {name}" + (" · DEMO" if survey.is_demo else "")
 
 
 # --------------------------------------------------------------------------- blocks
@@ -188,7 +160,7 @@ def change_cells(change: Change | None) -> list[str]:
 def level_status(code: str | None, label: str | None, color: str = "") -> str:
     if code is None:
         return DASH
-    color = color or {"low": "green", "medium": "yellow", "critical": "darkred"}.get(code, "red")
+    color = color or LEVEL_COLOR_NAMES.get(code, "red")
     return status(color, (label or code)[0].upper(), label or code)
 
 
@@ -201,22 +173,10 @@ def assessment(level: str | None, level_label: str | None, is_problem: bool) -> 
 # --------------------------------------------------------------------------- reports
 
 
-def filters_text(filters: GroupFilters) -> str:
-    parts = []
-    if filters.position:
-        parts.append(f"посада — {filters.position}")
-    if filters.job_level:
-        parts.append(f"рівень — {filters.job_level}")
-    for label, low, high in TENURE_BANDS.values():
-        if (low, high) == (filters.tenure_min, filters.tenure_max):
-            parts.append(f"стаж — {label}")
-    return "; ".join(parts)
-
-
 def query_header(query: Query) -> str:
     """Data type and slices. Shown even when the result itself is suppressed."""
     return "".join([
-        banner("DEMO: синтетичні дані, створені генератором. Це не реальні працівники.", "demo")
+        banner(DEMO_NOTE, "demo")
         if query.survey.is_demo else "",
         banner(f"Застосовано фільтри: {filters_text(query.filters)}.")
         if query.filters.active else ""])
@@ -257,16 +217,7 @@ def index_card(summary: IndexSummary) -> str:
 
 def index_notes(report: GroupReport) -> str:
     """Explanations that must accompany the numbers."""
-    rows = report.indices.values()
-    # References to the specification mean nothing to a user of the system.
-    notes = [f"{s.title}. {re.sub(r' *[(]ТЗ [^)]*[)]', '', s.note)}" for s in rows if s.note]
-    if any(s.preliminary for s in rows):
-        notes.append("«Попередній показник» — ваги формули ще не валідовано.")
-    notes += [f"{s.title}: для {s.n_unreliable} з {s.n_valid} респондентів розраховано за "
-              "неповними даними." for s in rows if s.n_unreliable]
-    if any(s.value is None for s in rows):
-        notes.append("Прочерк означає, що валідних відповідей замало.")
-    return "".join(muted(n) for n in notes)
+    return "".join(muted(n) for n in index_notes_list(report))
 
 
 def index_table(report: GroupReport) -> str:
@@ -282,11 +233,8 @@ def index_table(report: GroupReport) -> str:
 
 
 def problem_areas(report: GroupReport) -> str:
-    if not report.problem_areas:
-        return muted("Показників у проблемній зоні немає.")
-    names = [f"{report.indices[c].title} ({pct(report.indices[c].value)})"
-             for c in report.problem_areas]
-    return f"<p>{escape('; '.join(names))}.</p>"
+    return (f"<p>{escape(problem_areas_text(report))}</p>" if report.problem_areas
+            else muted(problem_areas_text(report)))
 
 
 def distribution_table(distribution: Sequence[LevelShare]) -> str:

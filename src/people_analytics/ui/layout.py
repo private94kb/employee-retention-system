@@ -25,6 +25,7 @@ from people_analytics.ui.dynamics_tab import DynamicsPage
 from people_analytics.ui.employee_tab import EmployeePage
 from people_analytics.ui.factors_tab import FactorsPage
 from people_analytics.ui.import_tab import ImportPage
+from people_analytics.ui.reports_tab import ReportsPage
 from people_analytics.ui.risks_tab import RiskPage
 from people_analytics.ui.team_tab import TeamPage
 
@@ -39,13 +40,14 @@ class AppLayout:
         self.dashboard = DashboardPage(ctx)
         self.imports = ImportPage(ctx)
         self.employee = EmployeePage(ctx)
+        self.reports = ReportsPage(ctx)
         self.risks = (
             RiskPage(ctx, "attrition", "Ризик відтоку", "attrition_intent", c.INTENT_NOTE),
             RiskPage(ctx, "burnout", "Ризик вигорання", "burnout", c.BURNOUT_NOTE))
         # The order of TZ §13.2.
         self.pages: tuple[Page, ...] = (
             self.dashboard, self.imports, CompanyPage(ctx), TeamPage(ctx), self.employee,
-            *self.risks, FactorsPage(ctx), DynamicsPage(ctx))
+            *self.risks, FactorsPage(ctx), DynamicsPage(ctx), self.reports)
 
     # -- handlers --------------------------------------------------------------------
 
@@ -171,6 +173,9 @@ class AppLayout:
 
             self._connect_people(tabs, active, selection, quiet)
             self._connect_import(refresh, renders[self.imports.key], quiet)
+            self.reports.button.click(
+                handler(self.reports.generate), [*self.reports.inputs, *selection],
+                self.reports.file, **{**quiet, "show_progress": "full"})
         return demo
 
     def _connect_people(self, tabs: gr.Tabs, active: gr.State, selection: list[Any],

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+from pathlib import Path
 from typing import Any
 
 import gradio as gr
@@ -56,6 +58,18 @@ def hidden() -> Any:
 
 def shown(value: Any) -> Any:
     return gr.update(visible=True, value=value)
+
+
+def publish(name: str, content: bytes) -> Path:
+    """File for download: in the cache, under an unguessable folder, deleted in about an hour.
+
+    ``data/exports`` itself is never served.
+    """
+    folder = Path(gr.utils.get_upload_folder()) / uuid.uuid4().hex
+    folder.mkdir(parents=True)
+    path = folder / name
+    path.write_bytes(content)
+    return path
 
 
 def select(choices: list[tuple[str, Any]], value: Any = None) -> Any:

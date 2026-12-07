@@ -17,6 +17,7 @@ from typing import Any
 import gradio as gr
 
 from people_analytics.db.session import Database
+from people_analytics.presentation import TENURE_BANDS
 from people_analytics.security.access_control import (
     Permission,
     PermissionDenied,
@@ -33,6 +34,7 @@ from people_analytics.services.analytics_service import (
     PeriodResult,
 )
 from people_analytics.services.import_service import ImportService
+from people_analytics.services.reporting_service import ReportingService
 from people_analytics.settings import Settings
 
 logger = logging.getLogger("people_analytics.ui")
@@ -41,14 +43,6 @@ ORGANIZATION = 0  # value of a scope selector; real team ids start from 1
 AUTO_COMPARE = 0  # «the previous survey»
 ANY = ""  # «no filter»
 UNEXPECTED_ERROR = "Сталася неочікувана помилка. Дані не змінено. Спробуйте ще раз."
-
-# Lower bound inclusive, upper bound exclusive.
-TENURE_BANDS: dict[str, tuple[str, float | None, float | None]] = {
-    "lt1": ("до 1 року", None, 1),
-    "1to3": ("від 1 до 3 років", 1, 3),
-    "3to5": ("від 3 до 5 років", 3, 5),
-    "ge5": ("5 років і більше", 5, None),
-}
 
 
 @dataclass(frozen=True)
@@ -65,6 +59,7 @@ class AppContext:
         self.db, self.settings = db, settings
         self.analytics = AnalyticsService(db.session_factory, settings)
         self.imports = ImportService(db.session_factory, settings)
+        self.reports = ReportingService(self.analytics)
 
     # -- current user ----------------------------------------------------------------
 

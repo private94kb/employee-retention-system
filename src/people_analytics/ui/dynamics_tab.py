@@ -7,6 +7,7 @@ from typing import Any
 
 import gradio as gr
 
+from people_analytics.presentation import KEY_INDICES
 from people_analytics.security.access_control import Principal, SuppressedResult
 from people_analytics.services.aggregation import GroupReport
 from people_analytics.services.analytics_service import PeriodResult, SurveyOptions
@@ -14,7 +15,6 @@ from people_analytics.ui import charts
 from people_analytics.ui import components as c
 from people_analytics.ui.base import ScopePage, shown
 from people_analytics.ui.context import Query, sees_groups
-from people_analytics.ui.dashboard import KEY_INDICES
 
 
 class DynamicsPage(ScopePage):

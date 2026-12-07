@@ -72,6 +72,8 @@ CENSORING_NOTE = ("«Залишилися» означає, що звільне�
                   "недавніх опитувань строк спостереження короткий.")
 RETRO_NOTE = ("Ретроспективні події описано з пам'яті; це не повноцінні історичні "
               "спостереження.")
+ANONYMOUS_FILTERS = ("Версія для керівника формується лише без фільтрів респондентів. Скиньте "
+                     "фільтри або оберіть повну версію.")
 
 
 class NotFoundError(LookupError):
@@ -280,8 +282,8 @@ class AnalyticsService:
         self.today = today
 
     @contextmanager
-    def _access(self, principal: Principal | None, operation: str,
-                target_id: object = None) -> Iterator[Session]:
+    def access(self, principal: Principal | None, operation: str,
+               target_id: object = None) -> Iterator[Session]:
         """Session for reading; a denied request is written to the security journal."""
         try:
             with self.session_factory() as session:
@@ -299,13 +301,19 @@ class AnalyticsService:
 
     def list_surveys(self, principal: Principal) -> list[SurveyInfo]:
         """All surveys, oldest first."""
-        with self._access(principal, "list_surveys") as session:
+        with self.access(principal, "list_surveys") as session:
             require(principal, Permission.VIEW_TEAM_AGGREGATES)
             return [_survey_info(s) for s in _ordered_surveys(session)]
 
+    def survey_methodology(self, principal: Principal, survey_id: int) -> Methodology:
+        """Rules by which the survey was calculated (formulas and thresholds, no answers)."""
+        with self.access(principal, "survey_methodology") as session:
+            require(principal, Permission.VIEW_TEAM_AGGREGATES)
+            return stored_methodology(_survey(session, survey_id).methodology_version)
+
     def survey_options(self, principal: Principal, survey_id: int) -> SurveyOptions:
         """Visible teams, indices and, for HR, slices that occur in the survey."""
-        with self._access(principal, "survey_options") as session:
+        with self.access(principal, "survey_options") as session:
             require(principal, Permission.VIEW_TEAM_AGGREGATES)
             survey = _survey(session, survey_id)
             m = stored_methodology(survey.methodology_version)
@@ -331,21 +339,26 @@ class AnalyticsService:
 
     def team_report(self, principal: Principal, team_id: int, survey_id: int, *,
                     compare_to: int | None = None, filters: GroupFilters = NO_FILTERS,
-                    ) -> GroupReport | SuppressedResult:
-        """Team results; by default compared with the team's previous survey."""
-        with self._access(principal, "team_report", team_id) as session:
+                    anonymous: bool = False) -> GroupReport | SuppressedResult:
+        """Team results; by default compared with the team's previous survey.
+
+        ``anonymous`` gives HR exactly what a manager of the team would get. It can only hide
+        more: without access to individual data the restrictions apply anyway.
+        """
+        with self.access(principal, "team_report", team_id) as session:
             require_team(principal, team_id)
-            strict = _strict(principal, filters)
+            strict = _strict(principal, filters, anonymous)
             _check_team(session, team_id)
             return self._report(session, _survey(session, survey_id), team_id, compare_to,
                                 filters, strict)
 
     def team_history(self, principal: Principal, team_id: int, *, is_demo: bool,
-                     filters: GroupFilters = NO_FILTERS) -> list[PeriodResult]:
+                     filters: GroupFilters = NO_FILTERS, anonymous: bool = False,
+                     ) -> list[PeriodResult]:
         """The team in every survey it took part in, each compared with the one before it."""
-        with self._access(principal, "team_history", team_id) as session:
+        with self.access(principal, "team_history", team_id) as session:
             require_team(principal, team_id)
-            strict = _strict(principal, filters)
+            strict = _strict(principal, filters, anonymous)
             _check_team(session, team_id)
             return self._history(session, team_id, is_demo, filters, strict)
 
@@ -353,7 +366,7 @@ class AnalyticsService:
                             compare_to: int | None = None, filters: GroupFilters = NO_FILTERS,
                             ) -> OrganizationReport:
         """The whole organisation and a comparison of the teams visible to the principal."""
-        with self._access(principal, "organization_report") as session:
+        with self.access(principal, "organization_report") as session:
             require(principal, Permission.VIEW_ORG_AGGREGATES)
             strict = _strict(principal, filters)
             survey = _survey(session, survey_id)
@@ -372,7 +385,7 @@ class AnalyticsService:
 
     def organization_history(self, principal: Principal, *, is_demo: bool,
                              filters: GroupFilters = NO_FILTERS) -> list[PeriodResult]:
-        with self._access(principal, "organization_history") as session:
+        with self.access(principal, "organization_history") as session:
             require(principal, Permission.VIEW_ORG_AGGREGATES)
             return self._history(session, None, is_demo, filters, _strict(principal, filters))
 
@@ -417,7 +430,7 @@ class AnalyticsService:
 
     def factor_segments(self, principal: Principal, survey_id: int) -> list[SegmentComparison]:
         """Factors of people with high vs. other risk, and of those who left vs. stayed."""
-        with self._access(principal, "factor_segments") as session:
+        with self.access(principal, "factor_segments") as session:
             require(principal, Permission.VIEW_ORG_AGGREGATES, Permission.VIEW_INDIVIDUAL)
             survey = _survey(session, survey_id)
             group = self._group(session, survey, None, NO_FILTERS)
@@ -459,7 +472,7 @@ class AnalyticsService:
                        risk_level: str | None = None, has_previous: bool | None = None,
                        ) -> list[EmployeeRow]:
         """Respondents of a survey. ``risk_index`` + ``risk_level`` keep one risk level."""
-        with self._access(principal, "list_employees") as session:
+        with self.access(principal, "list_employees") as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             if (risk_index is None) != (risk_level is None):
                 raise InvalidRequestError("Рівень ризику задається разом із показником.")
@@ -490,7 +503,7 @@ class AnalyticsService:
             return sorted(rows, key=lambda row: (row.team, row.pseudonymous_id))
 
     def employee_profile(self, principal: Principal, pseudonymous_id: str) -> EmployeeProfile:
-        with self._access(principal, "employee_profile", pseudonymous_id) as session:
+        with self.access(principal, "employee_profile", pseudonymous_id) as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             employee = _employee(session, pseudonymous_id)
             events = session.scalars(
@@ -513,7 +526,7 @@ class AnalyticsService:
     def employee_answers(self, principal: Principal, pseudonymous_id: str, *,
                          include_text: bool = False) -> EmployeeAnswers:
         """Actual answers of an employee; open ones also need ``VIEW_TEXT_RESPONSES``."""
-        with self._access(principal, "employee_answers", pseudonymous_id) as session:
+        with self.access(principal, "employee_answers", pseudonymous_id) as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             if include_text:
                 require(principal, Permission.VIEW_TEXT_RESPONSES)
@@ -525,7 +538,7 @@ class AnalyticsService:
     def compare_employee(self, principal: Principal, pseudonymous_id: str, survey_id: int,
                          compare_to: int) -> dict[str, Change]:
         """Changes of every index between two chosen surveys of one employee."""
-        with self._access(principal, "compare_employee", pseudonymous_id) as session:
+        with self.access(principal, "compare_employee", pseudonymous_id) as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             employee = _employee(session, pseudonymous_id)
             _previous_survey(session, _survey(session, survey_id), None, compare_to)  # validates
@@ -540,7 +553,7 @@ class AnalyticsService:
     def consistency_flags(self, principal: Principal, *,
                           survey_id: int | None = None) -> list[FlagInfo]:
         """Contradictions found during import (TZ §6.2), for manual review by HR."""
-        with self._access(principal, "consistency_flags") as session:
+        with self.access(principal, "consistency_flags") as session:
             require(principal, Permission.VIEW_INDIVIDUAL)
             return _flags(session, *([] if survey_id is None else [Survey.id == survey_id]))
 
@@ -548,13 +561,15 @@ class AnalyticsService:
 # --------------------------------------------------------------------------- access and lookups
 
 
-def _strict(principal: Principal, filters: GroupFilters) -> bool:
+def _strict(principal: Principal, filters: GroupFilters, anonymous: bool = False) -> bool:
     """Hide small cells from readers without individual access; they may not slice groups."""
     strict = not principal.has(Permission.VIEW_INDIVIDUAL)
+    if anonymous and not strict and filters.active:
+        raise InvalidRequestError(ANONYMOUS_FILTERS)
     if strict and filters.active:
         raise PermissionDenied("Фільтри всередині команди доступні лише HR.",
                                permission=Permission.VIEW_INDIVIDUAL)
-    return strict
+    return strict or anonymous
 
 
 def _survey_info(s: Survey) -> SurveyInfo:

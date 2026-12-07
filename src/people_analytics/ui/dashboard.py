@@ -7,6 +7,7 @@ from typing import Any
 
 import gradio as gr
 
+from people_analytics.presentation import KEY_INDICES
 from people_analytics.security.access_control import Principal, SuppressedResult
 from people_analytics.services.aggregation import GroupReport
 from people_analytics.services.analytics_service import TeamResult
@@ -15,7 +16,6 @@ from people_analytics.ui import components as c
 from people_analytics.ui.base import NO_TEAMS, Page, hidden, shown
 from people_analytics.ui.context import Query, sees_groups, sees_organization
 
-KEY_INDICES = ("engagement", "burnout", "attrition_intent")
 TOP_TEAMS = 3
 TOP_FACTORS = 5
 ADMIN_TEXT = ("Ваша роль не дає доступу до анкет і аналітики. Розділів для адміністратора в цій "

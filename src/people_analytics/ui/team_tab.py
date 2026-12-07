@@ -6,6 +6,7 @@ from typing import Any
 
 import gradio as gr
 
+from people_analytics.presentation import KEY_INDICES
 from people_analytics.security.access_control import Principal, SuppressedResult
 from people_analytics.services.aggregation import GroupReport
 from people_analytics.services.analytics_service import NotFoundError
@@ -13,7 +14,7 @@ from people_analytics.ui import charts
 from people_analytics.ui import components as c
 from people_analytics.ui.base import ScopePage, hidden, shown
 from people_analytics.ui.context import ORGANIZATION, Query, sees_groups
-from people_analytics.ui.dashboard import KEY_INDICES, distribution_chart
+from people_analytics.ui.dashboard import distribution_chart
 
 
 class TeamPage(ScopePage):
@@ -55,6 +56,5 @@ def hidden_distribution_note(report: GroupReport) -> str:
 
 
 def factor_notes(report: GroupReport) -> str:
-    return (c.muted("Показано лише фактори, що стосуються достатньої кількості людей.")
-            if report.small_factors_hidden else "") + c.muted(
-        "Одна людина може мати кілька факторів. Частота не доводить, що фактор є причиною.")
+    return (c.muted(c.SMALL_FACTORS_NOTE) if report.small_factors_hidden else "") + c.muted(
+        c.FACTORS_NOTE)
