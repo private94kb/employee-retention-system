@@ -6,8 +6,6 @@ been read: the preview kept in the session contains everything that the commit n
 
 from __future__ import annotations
 
-import shutil
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +26,7 @@ from people_analytics.services.import_service import (
 )
 from people_analytics.services.validation_service import Severity
 from people_analytics.ui import components as c
-from people_analytics.ui.base import Page
+from people_analytics.ui.base import Page, publish
 from people_analytics.ui.context import Query, sees_individuals
 
 MAX_ISSUES_SHOWN = 200
@@ -157,7 +155,7 @@ class ImportPage(Page):
         if preview is None:
             raise InvalidRequestError(PREVIEW_EXPIRED)
         path = self.ctx.imports.export_issues(principal, preview, fmt)
-        return gr.update(value=str(publish(path)), visible=True)
+        return gr.update(value=str(publish(path.name, path.read_bytes())), visible=True)
 
 
 def discard_upload(path: str) -> None:
@@ -165,13 +163,6 @@ def discard_upload(path: str) -> None:
     file, cache = Path(path).resolve(), Path(gr.utils.get_upload_folder()).resolve()
     if file.is_relative_to(cache) and file != cache:
         file.unlink(missing_ok=True)
-
-
-def publish(path: Path) -> Path:
-    """Copy into the cache under an unguessable folder; ``exports_dir`` itself is never served."""
-    folder = Path(gr.utils.get_upload_folder()) / uuid.uuid4().hex
-    folder.mkdir(parents=True)
-    return Path(shutil.copy(path, folder / path.name))
 
 
 def issue_frame(preview: ImportPreview) -> pd.DataFrame:

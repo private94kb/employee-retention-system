@@ -7,23 +7,17 @@ from html import escape
 
 import plotly.graph_objects as go
 
+from people_analytics.presentation import INDEX_ORDER, INDEX_PALETTE, LEVEL_COLORS, number
 from people_analytics.security.access_control import SuppressedResult
 from people_analytics.services.aggregation import FactorStat, LevelShare
 from people_analytics.services.analytics_service import EmployeePeriod, PeriodResult, TeamResult
-from people_analytics.ui.components import number
 
 INK, MUTED, GRID, SURFACE = "#191919", "#666666", "#e6e6e6", "#ffffff"
-LEVEL_COLORS = {"green": "#0aac23", "yellow": "#fbb315", "red": "#dc3c3d", "darkred": "#8e1b1c"}
 BLUE = "#257de0"
 # Up to a medium step only, so that dark labels stay readable on every cell.
 SEQUENTIAL = [[0, "#eff6fe"], [0.5, "#b6d5f8"], [1, "#519ced"]]
 PERCENT_TICKS = {"tickvals": [0, 25, 50, 75, 100], "ticktext": ["0%", "25%", "50%", "75%", "100%"]}
 MAX_LINES = 4
-# A colour belongs to the index, so it stays the same whatever is selected. There are more
-# indices than safe colours; dashes and markers separate the repeated ones.
-_PALETTE = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
-_ORDER = ("engagement", "burnout", "attrition_intent", "task", "workload", "recovery", "manager",
-          "team", "compensation", "development")
 _SYMBOLS = ("circle", "square", "diamond", "triangle-up", "cross", "x", "star", "pentagon",
             "hexagon", "triangle-down")
 
@@ -114,8 +108,9 @@ def factor_bars(factors: Sequence[FactorStat], title: str, limit: int = 10) -> g
 
 
 def _style(code: str) -> tuple[str, str, str]:
-    i = _ORDER.index(code) if code in _ORDER else sum(map(ord, code)) % len(_ORDER)
-    return (_PALETTE[i % len(_PALETTE)], "solid" if i < len(_PALETTE) else "dash", _SYMBOLS[i])
+    i = INDEX_ORDER.index(code) if code in INDEX_ORDER else sum(map(ord, code)) % len(INDEX_ORDER)
+    dash = "solid" if i < len(INDEX_PALETTE) else "dash"
+    return INDEX_PALETTE[i % len(INDEX_PALETTE)], dash, _SYMBOLS[i]
 
 
 def _lines(series: Sequence[tuple[str, str, Sequence[Point]]], periods: Sequence[str],

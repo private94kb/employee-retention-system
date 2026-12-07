@@ -7,15 +7,13 @@ from typing import Any
 
 import gradio as gr
 
+from people_analytics.presentation import TEAM_COLUMNS
 from people_analytics.security.access_control import Principal, SuppressedResult
 from people_analytics.services.analytics_service import TeamResult
 from people_analytics.ui import charts
 from people_analytics.ui import components as c
 from people_analytics.ui.base import Page, shown
 from people_analytics.ui.context import Query, sees_organization
-
-TEAM_COLUMNS = {"engagement": "Залученість", "burnout": "Ризик вигорання",
-                "attrition_intent": "Намір звільнитися"}
 
 
 class CompanyPage(Page):

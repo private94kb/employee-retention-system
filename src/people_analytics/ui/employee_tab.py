@@ -12,7 +12,8 @@ from typing import Any
 import gradio as gr
 import pandas as pd
 
-from people_analytics.db.base import EventOutcome, EventSource, MetricStatus
+from people_analytics.db.base import EventOutcome, EventSource
+from people_analytics.presentation import KEY_INDICES, ORIGIN_LABELS, STATUS_LABELS
 from people_analytics.security.access_control import Permission, Principal
 from people_analytics.services.analytics_service import (
     EmployeeAnswers,
@@ -28,7 +29,6 @@ from people_analytics.ui import charts
 from people_analytics.ui import components as c
 from people_analytics.ui.base import Page, hidden, select, shown
 from people_analytics.ui.context import ANY, Query, sees_individuals
-from people_analytics.ui.dashboard import KEY_INDICES
 
 RISKS = {"burnout": "Вигорання", "attrition_intent": "Намір звільнитися"}
 LEVEL_LABELS = {"low": "низький", "medium": "середній", "high": "високий",
@@ -40,11 +40,6 @@ COLUMN_WIDTHS = ["205px", "130px", "170px", "80px", "115px", "110px", "160px", "
 PREVIOUS = {"yes": True, "no": False}
 OUTCOMES = {EventOutcome.LEFT: "звільнення", EventOutcome.STAYED: "працює далі",
             EventOutcome.UNKNOWN: "невідомо"}
-STATUSES = {MetricStatus.OK: "", MetricStatus.UNRELIABLE: "неповні дані",
-            MetricStatus.INSUFFICIENT: "недостатньо даних"}
-SOURCES = {FactorSource.INDEX: "розраховано за індексами",
-           FactorSource.MENTION: "згадано в анкеті",
-           FactorSource.MAIN: "названо головним в анкеті"}
 NOT_SELECTED = "Оберіть працівника в таблиці або введіть його код і натисніть Enter."
 
 
@@ -160,14 +155,14 @@ def assessment(data: EmployeeProfile, period: EmployeePeriod,
                changes: Mapping[str, Change]) -> str:
     rows = []
     for code, i in period.indices.items():
-        quality = STATUSES[i.status]
+        quality = STATUS_LABELS[i.status]
         rows.append([
             c.esc(i.title) + (f' <span class="pa-muted">({quality})</span>' if quality else ""),
             c.pct(i.value), *c.change_cells(changes.get(code)),
             c.assessment(i.level, i.level_label, i.is_problem), f"{i.n_valid} з {i.n_total}"])
     factors = c.table(("Фактор", "Звідки відомо"), [
         [c.esc(data.factor_labels.get(code, code)),
-         ", ".join(SOURCES[s] for s in FactorSource if s in sources)]
+         ", ".join(ORIGIN_LABELS[s] for s in FactorSource if s in sources)]
         for code, sources in period.factors.items()])
     return "".join([
         c.heading("Автоматичні оцінки системи"),
