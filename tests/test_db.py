@@ -79,6 +79,23 @@ def test_identity_map_is_in_separate_database(db):
     assert inspect(db.identity_engine).get_table_names() == ["identity_map"]
 
 
+def test_stage_7_migration_goes_down_and_up(db, settings):
+    from alembic import command
+
+    from people_analytics.db.session import alembic_config, sqlite_url
+
+    with session_scope(db.session_factory) as s:
+        s.add(Team(name="А"))
+    db.dispose()
+    config = alembic_config(sqlite_url(settings.database_path))
+    command.downgrade(config, "0002")
+    assert "text_analyses" not in inspect(db.engine).get_table_names()
+    command.upgrade(config, "head")
+    test_migration_matches_models(db)
+    with db.session_factory() as s:
+        assert s.scalars(select(Team.name)).all() == ["А"]
+
+
 def test_migration_is_idempotent(db, settings):
     from people_analytics.db.session import init_database
 
@@ -193,7 +210,7 @@ def test_enum_values_validated(session):
 
 def test_methodology_registered_with_hashes(methodology_version, settings):
     methodology = load_methodology(settings.methodology_path)
-    assert methodology_version.version == "v1"
+    assert methodology_version.version == "v2"
     assert methodology_version.item_set_hash == methodology.item_set_hash()
     assert set(methodology_version.index_hashes) == set(methodology.indices)
     assert "questions:" in methodology_version.yaml_snapshot

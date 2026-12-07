@@ -22,6 +22,7 @@ from people_analytics.security.access_control import (
     SuppressedResult,
     require,
 )
+from people_analytics.security.pseudonymization import mentions_pseudonym
 from people_analytics.services.aggregation import SurveyInfo
 from people_analytics.services.analytics_service import (
     NO_FILTERS,
@@ -31,8 +32,12 @@ from people_analytics.services.analytics_service import (
     NotFoundError,
     PeriodResult,
 )
-
-PSEUDONYM = re.compile(r"E-[0-9a-f]{20}")
+from people_analytics.services.initiative_service import InitiativeService
+from people_analytics.services.recommendation_service import (
+    Advice,
+    employee_advice,
+    group_advice,
+)
 
 
 class ReportKind(enum.StrEnum):
@@ -59,9 +64,10 @@ class ReportFile:
 
 
 class ReportingService:
-    def __init__(self, analytics: AnalyticsService, *,
-                 now: Callable[[], datetime] = datetime.now):
+    def __init__(self, analytics: AnalyticsService, initiatives: InitiativeService | None = None,
+                 *, now: Callable[[], datetime] = datetime.now):
         self.analytics, self.now = analytics, now
+        self.initiatives = initiatives or InitiativeService(analytics)
 
     def team_report(self, principal: Principal, team_id: int, survey_id: int, *,
                     audience: Audience = Audience.MANAGER, compare_to: int | None = None,
@@ -81,7 +87,11 @@ class ReportingService:
         name = next((t.name for t in teams if t.id == team_id), f"№ {team_id}")
         document = content.team_document(
             self._context(principal, report.survey, filters), name, report,
-            _until(history, survey_id), anonymous=anonymous)
+            _until(history, survey_id), anonymous=anonymous,
+            advice=_advice(principal, lambda: group_advice(report)),
+            initiatives=self.initiatives.list_initiatives(
+                principal, is_demo=report.survey.is_demo, team_id=team_id, until=report.survey,
+                anonymous=anonymous) if principal.has(Permission.VIEW_INITIATIVES) else None)
         if anonymous:
             check_anonymous(document)
         return self._finish(principal, document, ReportKind.TEAM, report.survey, team_id,
@@ -105,7 +115,8 @@ class ReportingService:
         document = content.organization_document(
             self._context(principal, summary.survey, filters), result, summary,
             _until(history, survey_id),
-            len(self.analytics.consistency_flags(principal, survey_id=survey_id)))
+            len(self.analytics.consistency_flags(principal, survey_id=survey_id)),
+            _advice(principal, lambda: group_advice(summary)))
         return self._finish(principal, document, ReportKind.ORGANIZATION, summary.survey, None,
                             ("організація",), compare_to=compare_to, filtered=filters.active)
 
@@ -126,7 +137,8 @@ class ReportingService:
                                                       compare_to)
             compared = next((p.survey for p in history if p.survey.id == compare_to), None)
         document = content.employee_document(self._context(principal, period.survey), profile,
-                                             period, history, changes, compared)
+                                             period, history, changes, compared,
+                                             _advice(principal, lambda: employee_advice(period)))
         return self._finish(principal, document, ReportKind.EMPLOYEE, period.survey,
                             pseudonymous_id, ("працівник", pseudonymous_id),
                             compare_to=compare_to)
@@ -151,6 +163,12 @@ class ReportingService:
         return ReportFile(_file_name("DEMO" if survey.is_demo else "", *name, survey.code), data)
 
 
+def _advice(principal: Principal, choose: Callable[[], tuple[Advice, ...]],
+            ) -> tuple[Advice, ...] | None:
+    """Advice for exactly the numbers of the report, if the reader may see advice at all."""
+    return choose() if principal.has(Permission.VIEW_RECOMMENDATIONS) else None
+
+
 def _until(history: Sequence[PeriodResult], survey_id: int) -> Sequence[PeriodResult]:
     """A report about a period does not mention later ones."""
     i = next(n for n, p in enumerate(history) if p.survey.id == survey_id)
@@ -159,7 +177,7 @@ def _until(history: Sequence[PeriodResult], survey_id: int) -> Sequence[PeriodRe
 
 def check_anonymous(document: Document) -> None:
     """Last barrier before the file is created (TZ, scenario 5, step 5)."""
-    if any(PSEUDONYM.search(text) for text in document.texts):
+    if any(map(mentions_pseudonym, document.texts)):
         raise RuntimeError("An employee id in an anonymous report")
 
 

@@ -421,46 +421,84 @@ class Prediction(Base):
     model_version: Mapped[ModelVersion] = relationship()
 
 
+class TextAnalysis(Base):
+    """Result of one algorithm version for one open answer. Deleted together with the answer."""
+
+    __tablename__ = "text_analyses"
+    __table_args__ = (UniqueConstraint("response_id", "algorithm_version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    response_id: Mapped[int] = mapped_column(ForeignKey("survey_responses.id", ondelete="CASCADE"))
+    algorithm_version: Mapped[str] = mapped_column(String(64))
+    language: Mapped[str] = mapped_column(String(8))  # uk | other | none (no content: «-»)
+    sentiment: Mapped[str | None] = mapped_column(String(16))
+    key_phrases: Mapped[list[str]] = mapped_column(JSON, default=list)  # quotes; never logged
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    factors: Mapped[list[TextClassification]] = relationship(
+        cascade="all, delete-orphan", order_by="TextClassification.id"
+    )
+
+
 class TextClassification(Base):
+    """A factor found in an open answer."""
+
     __tablename__ = "text_classifications"
     __table_args__ = (
+        UniqueConstraint("analysis_id", "factor"),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    response_id: Mapped[int] = mapped_column(
-        ForeignKey("survey_responses.id", ondelete="CASCADE"), index=True
-    )
+    analysis_id: Mapped[int] = mapped_column(ForeignKey("text_analyses.id", ondelete="CASCADE"))
     factor: Mapped[str] = mapped_column(String(64))
     confidence: Mapped[float] = mapped_column(Float)
-    sentiment: Mapped[str | None] = mapped_column(String(16))
-    algorithm_version: Mapped[str] = mapped_column(String(64))
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class HRInitiative(Base):
+    """An action of HR (TZ §12). Values before and after are read from the surveys, not copied."""
+
     __tablename__ = "hr_initiatives"
     __table_args__ = (
         CheckConstraint("end_date IS NULL OR start_date IS NULL OR end_date >= start_date",
                         name="dates_order"),
+        CheckConstraint("planned_end_date IS NULL OR start_date IS NULL OR "
+                        "planned_end_date >= start_date", name="planned_dates_order"),
+        CheckConstraint("status != 'completed' OR end_date IS NOT NULL", name="completed_date"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
-    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
+    # NULL: the whole organisation. A team with initiatives cannot be deleted, otherwise its
+    # initiative would silently become an organisation-wide one.
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"))
     owner_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
     start_date: Mapped[date | None] = mapped_column(Date)
-    end_date: Mapped[date | None] = mapped_column(Date)
+    planned_end_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)  # actual
     status: Mapped[InitiativeStatus] = mapped_column(
         str_enum(InitiativeStatus, "initiative_status"), default=InitiativeStatus.PLANNED
     )
-    related_metric: Mapped[str | None] = mapped_column(String(64))
-    baseline_value: Mapped[float | None] = mapped_column(Float)
-    follow_up_value: Mapped[float | None] = mapped_column(Float)
+    metrics: Mapped[list[str]] = mapped_column(JSON, default=list)  # index codes
+    result_comment: Mapped[str | None] = mapped_column(Text)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Chosen by HR instead of the surveys nearest to the dates.
+    baseline_survey_id: Mapped[int | None] = mapped_column(
+        ForeignKey("surveys.id", ondelete="SET NULL")
+    )
+    follow_up_survey_id: Mapped[int | None] = mapped_column(
+        ForeignKey("surveys.id", ondelete="SET NULL")
+    )
+    recommendation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recommendations.id", ondelete="SET NULL")
+    )
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

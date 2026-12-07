@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import unicodedata
 
 from people_analytics.settings import Settings, get_settings
@@ -17,10 +18,16 @@ DEFAULT_SECRET = "change-me"
 MIN_SECRET_LENGTH = 32
 PSEUDONYM_PREFIX = "E-"
 PSEUDONYM_HEX_LENGTH = 20  # 80 bits: collisions are negligible for any realistic headcount
+# Also as a person may retype it: any case, a Cyrillic «Е», spaces or another dash.
+_MENTION = re.compile(rf"[EЕ]\s*[-–—‑]\s*[0-9a-f]{{{PSEUDONYM_HEX_LENGTH}}}", re.IGNORECASE)
 
 
 class InsecureSecretError(RuntimeError):
     """The pseudonymisation secret is the default, empty or too short for real data."""
+
+
+def mentions_pseudonym(text: str) -> bool:
+    return _MENTION.search(text) is not None
 
 
 def is_insecure_secret(secret: str) -> bool:

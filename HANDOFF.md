@@ -3,7 +3,7 @@
 > Цей файл — єдине джерело актуального стану проєкту для нового чату.
 > Його оновлюють **в кінці кожного етапу** і комітять разом з етапом.
 
-**Останнє оновлення:** 2026-12-07 · **Поточний стан:** етап 6 завершено (MVP готовий) · **Наступний:** етап 7
+**Останнє оновлення:** 2026-12-07 · **Поточний стан:** етап 7 завершено · **Наступний:** етап 8
 
 ---
 
@@ -55,8 +55,8 @@
 | 4 | Аналітичне ядро: метрики, ризики, фактори, динаміка, суперечності | ✅ готово |
 | 5 | UI Gradio з логіном і вкладками за ролями | ✅ готово |
 | 6 | PDF-звіти (ReportLab + DejaVu Sans) | ✅ готово |
-| 7 | NLP + рекомендації + HR-ініціативи (+ опційно Ollama) | ⏭ наступний |
-| 8 | ML: readiness, dataset, train/evaluate/explain | — |
+| 7 | NLP + рекомендації + HR-ініціативи (Ollama відкладено) | ✅ готово |
+| 8 | ML: readiness, dataset, train/evaluate/explain | ⏭ наступний |
 | 9 | Документація і фінальне тестування | — |
 
 MVP — етапи 0–6.
@@ -71,6 +71,9 @@ assets/fonts/                     # DejaVu Sans (звичайний і жирн�
 config/methodology/v1.yaml        # методика v1: шкали, метадані блоку 1, 43 питання, індекси,
                                   # рівні ризику, problem_threshold, динаміка, 15 факторів,
                                   # index_factor_map, список припущень A1–A12
+config/methodology/v2.yaml        # активна: v1 + відкрите питання OPEN_8; хеші індексів ті самі
+config/nlp_factors_uk.yaml        # словник факторів і тональності (dict-uk-1)
+config/recommendations.yaml       # бібліотека порад, межі часток, пріоритет (rec-uk-1)
 src/people_analytics/
   settings.py                     # Settings (pydantic-settings, PA_*), get_settings();
                                   # шляхи data/{database,imports,exports,backups,models}, methodology_path,
@@ -89,14 +92,14 @@ src/people_analytics/
                                   # str_enum (VARCHAR + CHECK), enum-и: Role, MetricStatus, DatePrecision,
                                   # EventSource, EventOutcome, TerminationType, ModelStatus, ImportStatus,
                                   # DatasetType, InitiativeStatus, Recommendation*, FlagSeverity
-  db/models.py                    # 19 таблиць аналітичної БД + IdentityMap (identity.db)
+  db/models.py                    # 20 таблиць аналітичної БД + IdentityMap (identity.db)
   db/session.py                   # create_db_engine (PRAGMA foreign_keys=ON), init_database → Database
                                   # (обидві БД, alembic upgrade head), session_scope, upgrade_database
   db/repositories.py              # UserRepository, TeamRepository (list_visible), MethodologyRepository
                                   # (register, незмінність версії), IdentityRepository (VIEW_IDENTITY + аудит)
   db/seed.py                      # seed_demo / CLI: методика v1, 6 DEMO-команд, hr/manager/admin_demo
   db/migrations/                  # env.py, script.py.mako, versions/0001_initial_schema.py,
-                                  # 0002_import_support.py
+                                  # 0002_import_support.py, 0003_texts_initiatives.py
   security/pseudonymization.py    # Pseudonymizer (HMAC-SHA256 → "E-" + 20 hex), InsecureSecretError,
                                   # get_pseudonymizer(settings, demo=...)
   security/auth.py                # hash_password / verify_password (bcrypt, 8 символів…72 байти),
@@ -120,6 +123,12 @@ src/people_analytics/
                                   # survey_options (команди й варіанти фільтрів), employee_answers
   services/reporting_service.py   # ReportingService: team_report / organization_report /
                                   # employee_report → ReportFile(name, content); Audience
+  services/nlp_service.py         # TextAnalyzer.analyze (чиста функція), store_text_analyses,
+                                  # analyze_missing (під час запуску застосунку)
+  services/conclusion_service.py  # стан працівника, зв'язок із вигоранням і наміром піти; без БД
+  services/recommendation_config.py   # завантаження й перевірка recommendations.yaml
+  services/recommendation_service.py  # group_advice, employee_advice, RecommendationService
+  services/initiative_service.py  # InitiativeService: list_initiatives / get / create / update
   reports/document.py             # Document: верстка A4 на ReportLab, екранування, колонтитули
   reports/charts.py               # графіки matplotlib → PNG
   reports/content.py              # зміст трьох звітів
@@ -128,12 +137,15 @@ src/people_analytics/
   ui/context.py                   # AppContext (сервіси, principal, handler), Query, TENURE_BANDS
   ui/base.py                      # Page / ScopePage — контракт вкладки
   ui/components.py, charts.py     # HTML-блоки з екрануванням, CSS; графіки Plotly
-  ui/{dashboard,import_tab,company_tab,team_tab,employee_tab,risks_tab,factors_tab,dynamics_tab,reports_tab}.py
+  ui/{dashboard,import_tab,company_tab,team_tab,employee_tab,risks_tab,factors_tab,dynamics_tab,
+      recommendations_tab,initiatives_tab,reports_tab}.py
 tests/conftest.py                 # settings/db/session у tmp_path, fast_hash (bcrypt rounds=4)
 tests/test_smoke.py, test_methodology.py, test_synthetic.py, test_db.py, test_permissions.py,
 test_import.py, test_metrics.py, test_dynamics.py, test_analytics.py, test_ui.py,
-test_reports.py                   # разом 398 тестів, покриття 97 %
+test_reports.py, test_nlp.py, test_conclusion.py, test_recommendations.py,
+test_initiatives.py               # разом 566 тестів, покриття 97 %
 docs/TZ.md, docs/PLAN.md, HANDOFF.md
+docs/superpowers/{specs,plans}/   # погоджений дизайн і план етапу 7
 ```
 
 ### Ключові рішення етапу 1, на які спиратимуться наступні етапи
@@ -241,6 +253,21 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Екранування:** абзаци ReportLab розуміють розмітку (навіть `<img>` зі шляхом до файлу), тому текст додавайте лише через методи `Document`. `check_anonymous` наостанок шукає псевдоніми у знеособленому звіті.
 - **Спільні тексти й формати** змінюйте в `presentation.py`, щоб екран і PDF не розійшлися.
 
+### Ключові рішення етапу 7
+
+Повні правила й таблиці — `docs/superpowers/specs/2026-12-07-stage-7-nlp-recommendations-design.md` (погоджено 2026-12-07).
+
+- **Методика v2** = v1 + `OPEN_8`. Імпорт бере версію з аркуша «Інфо», тому файли v1 імпортуються далі; CSV без версії вважається файлом активної версії. Якщо в `.env` вказано `PA_METHODOLOGY_VERSION=v1`, діятиме v1.
+- **Тексти аналізуються під час імпорту**, в тій самій транзакції. Тексти, імпортовані до етапу 7, аналізуються один раз під час запуску. Уже проаналізовані **не** перераховуються після оновлення словника. Періоди з різними версіями словника або різними відкритими питаннями порівнюються без текстів, з приміткою.
+- **Фактори з текстів** (`FactorSource.TEXT`): лише `OPEN_8` і `B7_Q5_COMMENT`, лише впевнені. Індексів і рівнів ризику текст не змінює.
+- **Керівник** не отримує факторів із текстів. Якщо в групі рівно мінімальна кількість респондентів, факторів немає (`factors_hidden`). Якщо фактор **не** стосується менше ніж 5 осіб, `FactorStat.count` і `share` дорівнюють `None` (`majority`) — новий код має це враховувати.
+- **Висновок** (`EmployeePeriod.conclusion`, лише HR): стан залежить від вигорання й залученості. Намір звільнитися на стан **не** впливає і показується поруч. Розбіжність тексту і шкал показується, а не усереднюється.
+- **Поради** рахуються під час перегляду з готового `GroupReport` або `EmployeePeriod`, тому не можуть спиратися на те, чого читач не бачить. Зберігається лише порада, з якої створено ініціативу.
+- **Ініціативи:** керує HR, керівник лише переглядає свої команди. Значення «до» і «після» не копіюються, а беруться з `AnalyticsService`. Ініціативи не видаляються, а скасовуються; команду з ініціативами видалити не можна. Код `E-…` у текстах відхиляється.
+- **PDF:** поради в усіх трьох звітах, висновок в індивідуальному, ініціативи в командному (крім «заплановано» і початих після періоду звіту).
+- **Тексти, фрази й короткий зміст** — лише з `VIEW_TEXT_RESPONSES`; у PDF, аудит і журнали вони не потрапляють.
+- **Якість аналізу текстів не оцінено.** DEMO-тексти побудовано за темами словника, тому збіг на них нічого не доводить. Потрібні реальні відповіді, розмічені вручну.
+
 ## 6. Погоджені рішення
 
 - **Дані:** реальних поки немає. Робимо шаблон Excel і генератор DEMO-даних. Реальний файл пізніше підключимо через `config/column_mapping.yaml`.
@@ -248,22 +275,25 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
 - **Рівні ризику:** 3 (низький, середній, високий). «Критичний» є в конфігу, але вимкнений.
 - **Оточення:** uv + Python 3.12.
 - **LLM:** лише локальна open-source модель через Ollama, опційна й вимкнена за замовчуванням (`NullProvider`). У модель передаються тільки агреговані знеособлені дані. Хмарні frontier-моделі з реальними анкетами не використовуються (ТЗ §16.5).
+- **Етап 7 (2026-12-07):** намір звільнитися не впливає на «стан»; тексти аналізуються під час імпорту, поради — під час перегляду; Ollama відкладено.
 - **Опис стану й поради (2026-12-07, для етапу 7):** нове питання про поточний стан, висновок щодо працівника лише для HR, поради за часткою респондентів 30 / 50 / 75 %. Найм — лише «розглянути»; для керівника «більшість» замість «уся команда». Деталі — `docs/PLAN.md` §6.0.
 
-## 7. Етап 7 — що зробити (критерії готовності)
+## 7. Етап 8 — що зробити (критерії готовності)
 
-Деталі — `docs/PLAN.md` §6, §6.0, §6.1, §7 п. 7, вимоги — ТЗ §9.2, §11, §12.
+Деталі — `docs/PLAN.md` §5 і §7 п. 8, вимоги — ТЗ (розділ про ML і сценарій 6).
 
-1. **Питання про поточний стан** `OPEN_8`: методика `v2`, шаблон Excel, DEMO-дані. Індекси v1 і v2 мають лишитися порівнюваними, старі файли — імпортуватися.
-2. **NLP v1** (`nlp_service.py`, `config/nlp_factors_uk.yaml`): очищення, мова, лематизація pymorphy3, словник факторів, кілька факторів на текст, впевненість, «Потребує перевірки», тональність, ключові фрази, короткий зміст. Результат — у `TextClassification` з версією алгоритму.
-3. **Висновок щодо працівника** (лише HR): стан, причини, зв'язок із вигоранням і наміром піти; у профілі та в індивідуальному PDF, без самих текстів відповідей у PDF.
-4. **Рекомендації** (`recommendation_service.py`, `config/recommendations.yaml`): шаблони з усіма полями ТЗ §11.4, пріоритет, топ-N, три рівні порад за часткою респондентів (30 / 50 / 75 %). Для менеджера — лише за тим, що він і так бачить (режим `strict`).
-5. **HR-ініціативи** (`initiative_service.py`): поля ТЗ §12, порівняння до/після із застереженням про причинність.
-6. **Вкладки** «Рекомендації» та «HR-ініціативи».
-7. **PDF:** додати рекомендації до всіх трьох звітів, результати ініціатив — до командного (ТЗ §14). Нові розділи — у `reports/content.py`.
-8. **Опційно:** `OllamaProvider`, типово вимкнений; у тестах — фейковий провайдер.
+1. **Готовність даних** (`ml/readiness.py`): якщо пороги не виконано, навчання не запускається, а система пояснює, яких даних бракує.
+2. **Набір даних** (`ml/dataset.py`): ознаки лише з відповідей до дати опитування t, мітка — звільнення в (t, t+H], цензурування неповних вікон. Дата звільнення не може бути ознакою.
+3. **Навчання й оцінювання** (`ml/train.py`, `ml/evaluate.py`): Dummy → LogisticRegression → RandomForest / HistGradientBoosting; поділ за працівниками та часовий holdout; метрики й калібрування з плану.
+4. **Прогноз і пояснення** (`ml/predict.py`, `ml/explain.py`): таблиці `model_versions` і `predictions` уже є. Прогноз щодо людини бачить лише HR.
+5. **Статуси:** на синтетичних даних — лише `demo`, з банером «Демонстраційна модель на синтетичних даних». `active` — лише якщо модель помітно краща за Dummy.
+6. **Модель вигорання** на тій самій інфраструктурі, без клінічних назв.
+7. **Вкладка моделей** для ролей із `MANAGE_MODELS`.
+8. **Тести** на відсутність витоку: групи не перетинаються, часовий порядок дотримано.
 
-До початку погодьте з користувачем остаточний текст `OPEN_8`, правила стану «добрий / змішаний / поганий», словник факторів, тексти рекомендацій і формулу пріоритету (ТЗ §25.2).
+До початку погодьте з користувачем пороги готовності (100 / 30 / 2 хвилі / 50), горизонт H = 6 міс., набір ознак (зокрема, чи брати фактори з текстів) і критерій активації (ТЗ §25.2). DEMO-хвилі йдуть з березня до вересня 2026, тому за H = 6 міс. частина знімків буде цензурована: перевірте це першим.
+
+**Відкладено з етапу 7:** Ollama (`docs/PLAN.md` §6.1); оцінювання аналізу текстів на реальних розмічених відповідях.
 
 ### Припущення методики (`v1.yaml` → `assumptions`)
 
@@ -290,3 +320,8 @@ docs/TZ.md, docs/PLAN.md, HANDOFF.md
   - Перевірено: вигляд сторінок PDF на DEMO-даних; на запущеному сервері через HTTP — вхід, формування й завантаження під `manager_demo` і `hr_demo`, відмова для малої команди, недоступність файлу без входу.
   - **Не перевірено:** саму вкладку в браузері не відкривали (інструментів браузера в сесії не було).
   - Доповнення до плану: пакет `reports/` відокремлює верстку від прав і даних.
+- **Етап 7** (гілка `stage-7-nlp`): методика v2, аналіз текстів за словником, висновок щодо працівника, поради, HR-ініціативи, дві нові вкладки, нові розділи PDF, міграція `0003`. 566 тестів (168 нових), покриття 97 %, ruff без зауважень. Нових залежностей немає.
+  - Перевірено в Chrome на окремій базі з DEMO-файлом v2: `hr_demo` (імпорт, поради, ініціатива з поради та нова, відмова без дати завершення, профіль, вкладка «Формування звітів», яку на етапі 6 не відкривали) і `manager_demo` (поради й ініціативи лише своєї команди, без форми й кодів). Вигляд PDF переглянуто.
+  - Копію наявної бази оновлено до `0003`: усі 395 анкет збережено, 734 тексти проаналізовано за 0,6 с.
+  - Відхилення від плану: показники ініціативи — JSON-список, а не таблиця; читання бібліотеки порад — окремий модуль `recommendation_config.py`.
+  - Рев'ю робив сам виконавець, незалежного не було.

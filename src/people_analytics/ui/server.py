@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from people_analytics.db.repositories import UserRepository
 from people_analytics.db.session import Database, init_database
 from people_analytics.security.auth import make_gradio_auth
+from people_analytics.services.nlp_service import analyze_missing
 from people_analytics.settings import Settings, get_settings
 from people_analytics.ui.context import AppContext
 from people_analytics.ui.layout import TITLE, build_app
@@ -99,6 +100,7 @@ def configure_log(settings: Settings) -> None:
 def create_app(settings: Settings) -> tuple[gr.Blocks, Database]:
     prepare_cache(settings)
     db = init_database(settings)
+    analyze_missing(db.session_factory)  # texts imported before this module existed
     ctx = AppContext(db, settings)
     ctx.imports.purge_expired_files()
     return build_app(ctx), db

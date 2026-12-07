@@ -13,7 +13,15 @@ import gradio as gr
 import pandas as pd
 
 from people_analytics.db.base import EventOutcome, EventSource
-from people_analytics.presentation import KEY_INDICES, ORIGIN_LABELS, STATUS_LABELS
+from people_analytics.presentation import (
+    ADVICE_NOTE,
+    CONCLUSION_NOTE,
+    KEY_INDICES,
+    ORIGIN_LABELS,
+    STATUS_LABELS,
+    conclusion_facts,
+    conclusion_warnings,
+)
 from people_analytics.security.access_control import Permission, Principal
 from people_analytics.services.analytics_service import (
     EmployeeAnswers,
@@ -24,6 +32,8 @@ from people_analytics.services.analytics_service import (
     SurveyOptions,
 )
 from people_analytics.services.dynamics_service import Change
+from people_analytics.services.nlp_service import TextResult, summary
+from people_analytics.services.recommendation_service import Advice
 from people_analytics.services.risk_service import FactorSource
 from people_analytics.ui import charts
 from people_analytics.ui import components as c
@@ -105,7 +115,11 @@ class EmployeePage(Page):
             if period and query.compare_to:
                 changes = service.compare_employee(principal, employee, query.survey.id,
                                                    query.compare_to)
-            body.append(assessment(data, period or data.periods[-1], changes))
+            current = period or data.periods[-1]
+            body += [conclusion(data, current), assessment(data, current, changes)]
+            if principal.has(Permission.VIEW_RECOMMENDATIONS):
+                body.append(advice_section(
+                    self.ctx.advice.employee(principal, employee, current.survey.id)))
         else:
             chart = hidden()
             body = [c.banner("Анкет немає, є лише записи про події.")]
@@ -113,7 +127,7 @@ class EmployeePage(Page):
             principal, employee, include_text=principal.has(Permission.VIEW_TEXT_RESPONSES))
         return [shown(c.page(general(data), *body, history_table(data), events_table(data),
                              flags_list(data), c.muted(c.ETHICS_NOTE))),
-                chart, shown(answers_html(answers))]
+                chart, shown(answers_html(answers, data.factor_labels))]
 
     @staticmethod
     def selected(event: gr.SelectData) -> str:
@@ -149,6 +163,20 @@ def general(data: EmployeeProfile) -> str:
         ("Команда", "Посада", "Рівень посади", "Стаж, років", "Статус"),
         [[c.esc(data.team), c.esc(data.position), c.esc(data.job_level),
           c.number(data.tenure_years), "працює" if data.active else "звільнення зафіксовано"]])
+
+
+def conclusion(data: EmployeeProfile, period: EmployeePeriod) -> str:
+    return "".join([
+        c.heading("Висновок системи"), c.muted(f"Опитування: {c.survey_label(period.survey)}."),
+        c.facts(conclusion_facts(period, data.factor_labels)),
+        *(c.banner(text, "warning") for text in conclusion_warnings(period)),
+        c.muted(CONCLUSION_NOTE)])
+
+
+def advice_section(advice: Sequence[Advice]) -> str:
+    return c.heading("Рекомендації для розмови") + (
+        c.advice_cards(advice) + c.muted(ADVICE_NOTE) if advice
+        else c.muted("За поточними факторами рекомендацій немає."))
 
 
 def assessment(data: EmployeeProfile, period: EmployeePeriod,
@@ -209,19 +237,27 @@ def flags_list(data: EmployeeProfile) -> str:
         for f in data.flags)
 
 
-def answers_html(data: EmployeeAnswers) -> str:
+def answers_html(data: EmployeeAnswers, labels: Mapping[str, str]) -> str:
     """The newest survey first. Open answers keep line breaks and are escaped."""
 
     def text(value: str | None) -> str:
         return (f'<span class="pa-text">{c.esc(value)}</span>' if value
                 else '<span class="pa-muted">немає відповіді</span>')
 
+    def analysis(result: TextResult | None) -> str:
+        if result is None:
+            return ""
+        review = ("<br>" + c.status("yellow", "!", "Потребує перевірки")
+                  if result.needs_review else "")
+        return (f'<br><span class="pa-muted">Автоматичний аналіз. '
+                f"{c.esc(summary(result, labels))}</span>{review}")
+
     parts = [c.muted("Відповіді показано так, як їх надано в анкеті.")]
     for p in reversed(data.periods):
         rows, block = [], None
         for a in p.answers:
             rows.append([c.esc(a.block) if a.block != block else "", c.esc(a.question),
-                         text(a.answer)])
+                         text(a.answer) + analysis(a.analysis)])
             block = a.block
         parts += [c.heading(c.survey_label(p.survey)),
                   c.table(("Блок", "Питання", "Відповідь"), rows)]

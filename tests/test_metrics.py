@@ -48,7 +48,7 @@ def without(scores, *question_ids):
 
 
 def variant(**changes):
-    """A modified copy of methodology v1."""
+    """A modified copy of methodology v2."""
     data = yaml.safe_load(YAML_TEXT)
     for path, value in changes.items():
         *parents, last = path.split("__")
@@ -223,7 +223,7 @@ def test_metrics_are_stored_with_version_and_hash(session):
     stored = metrics(session, submission)
     assert set(stored) == set(M.indices)
     assert stored["task"].value == 60
-    assert stored["task"].calculation_version == "v1"
+    assert stored["task"].calculation_version == "v2"
     assert stored["task"].item_set_hash == M.item_set_hash("task")
     assert stored["compensation"].value is None
     assert stored["compensation"].status is MetricStatus.INSUFFICIENT
@@ -246,18 +246,18 @@ def test_recalculation_updates_instead_of_duplicating(session):
 def test_each_survey_uses_its_own_methodology(session):
     """New weights apply to new surveys only; old results keep the old version (TZ §7.3)."""
     items = [{"question": "B7_Q1", "weight": 1 / 3}, {"question": "B7_Q3", "weight": 2 / 3}]
-    data = variant(version="v2", indices__attrition_intent__items=items)
+    data = variant(version="v3", indices__attrition_intent__items=items)
     m2 = parse_methodology(data)
     repo = MethodologyRepository(session)
-    v1 = repo.register(M, YAML_TEXT)
-    v2 = repo.register(m2, yaml.safe_dump(data, allow_unicode=True))
+    old_version = repo.register(M, YAML_TEXT)
+    new_version = repo.register(m2, yaml.safe_dump(data, allow_unicode=True))
     scores = uniform(0, B7_Q1=30.0, B7_Q2=0.0, B7_Q3=90.0)
-    old = add_submission(session, v1, "S1", scores)
-    new = add_submission(session, v2, "S2", scores)
+    old = add_submission(session, old_version, "S1", scores)
+    new = add_submission(session, new_version, "S2", scores)
     store_metrics(session, [old.id, new.id])
     before, after = (metrics(session, s)["attrition_intent"] for s in (old, new))
-    assert (before.value, before.calculation_version) == (pytest.approx(69), "v1")
-    assert (after.value, after.calculation_version) == (pytest.approx(70), "v2")
+    assert (before.value, before.calculation_version) == (pytest.approx(69), "v2")
+    assert (after.value, after.calculation_version) == (pytest.approx(70), "v3")
     assert before.item_set_hash != after.item_set_hash
     assert metrics(session, old)["task"].item_set_hash == metrics(session, new)[
         "task"].item_set_hash

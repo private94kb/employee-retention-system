@@ -6,12 +6,20 @@ Plain text only: each medium does its own escaping.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
-from people_analytics.db.base import MetricStatus
-from people_analytics.services.aggregation import GroupReport, SurveyInfo
-from people_analytics.services.analytics_service import GroupFilters
+from people_analytics.db.base import InitiativeStatus, MetricStatus
+from people_analytics.services.aggregation import FactorStat, GroupReport, SurveyInfo
+from people_analytics.services.analytics_service import EmployeeIndex, EmployeePeriod, GroupFilters
+from people_analytics.services.conclusion_service import RelatedFactor, State, TextAgreement
 from people_analytics.services.dynamics_service import Trend
+from people_analytics.services.recommendation_config import get_library
 from people_analytics.services.risk_service import FactorSource
+
+if TYPE_CHECKING:  # these services use this module
+    from people_analytics.services.initiative_service import InitiativeData, InitiativeView
+    from people_analytics.services.recommendation_service import Advice
 
 DASH = "—"
 DEMO_NOTE = "DEMO: синтетичні дані, створені генератором. Це не реальні працівники."
@@ -29,8 +37,17 @@ SOURCE_LABELS = {
     FactorSource.INDEX: "за індексами",
     FactorSource.MENTION: "згадали в анкеті",
     FactorSource.MAIN: "назвали головним",
+    FactorSource.TEXT: "написали в тексті",
 }
 SMALL_FACTORS_NOTE = "Показано лише фактори, що стосуються достатньої кількості людей."
+MAJORITY = "більшість"
+MAJORITY_NOTE = ("«Більшість» замість точної частки: вона показала б відповідь майже кожного.")
+FACTORS_HIDDEN = ("Фактори приховано: за такої кількості респондентів вони розкривали б відповіді "
+                  "кожного.")
+WITHOUT_TEXTS_NOTE = ("Зміну факторів розраховано без відкритих відповідей, бо в цих періодах "
+                      "були різні відкриті питання або версії словника.")
+TEXT_FACTORS_NOTE = ("«Написали в тексті» — фактори, які словник упевнено знайшов у відкритих "
+                     "відповідях про теперішній стан.")
 FACTORS_NOTE = ("Одна людина може мати кілька факторів. Частота не доводить, що фактор є "
                 "причиною.")
 STATUS_LABELS = {
@@ -42,7 +59,20 @@ ORIGIN_LABELS = {
     FactorSource.INDEX: "розраховано за індексами",
     FactorSource.MENTION: "згадано в анкеті",
     FactorSource.MAIN: "названо головним в анкеті",
+    FactorSource.TEXT: "знайдено у відкритій відповіді",
 }
+SHORT_SOURCES = {FactorSource.INDEX: "шкали", FactorSource.MENTION: "згадано в анкеті",
+                 FactorSource.MAIN: "головний фактор", FactorSource.TEXT: "текст"}
+STATE_LABELS = {State.GOOD: "добрий", State.MIXED: "змішаний", State.POOR: "поганий",
+                State.UNKNOWN: "недостатньо даних"}
+CONTRADICTION = "Текст і шкали розходяться, варто уточнити в розмові."
+CONCLUSION_NOTE = "Це збіги у відповідях, а не доведені причини і не діагноз."
+ADVICE_NOTE = ("Рекомендації підібрано за правилами з бібліотеки. Це варіанти для обговорення, а "
+               "не готові рішення. Межі й пріоритети попередні.")
+INITIATIVE_NOTE = "Зміна після ініціативи не доводить, що її спричинила саме ініціатива."
+INITIATIVE_STATUS_LABELS = {
+    InitiativeStatus.PLANNED: "заплановано", InitiativeStatus.IN_PROGRESS: "у роботі",
+    InitiativeStatus.COMPLETED: "завершено", InitiativeStatus.CANCELLED: "скасовано"}
 
 KEY_INDICES = ("engagement", "burnout", "attrition_intent")
 TEAM_COLUMNS = {"engagement": "Залученість", "burnout": "Ризик вигорання",
@@ -117,8 +147,107 @@ def index_notes_list(report: GroupReport) -> list[str]:
     return notes
 
 
+def factor_people(factor: FactorStat) -> str:
+    return MAJORITY if factor.majority else f"{factor.count} з {factor.base}"
+
+
+def factor_share(factor: FactorStat) -> str:
+    return MAJORITY if factor.majority else pct(factor.share)
+
+
+def factor_notes_list(report: GroupReport) -> list[str]:
+    if report.factors_hidden:
+        return [FACTORS_HIDDEN]
+    return [*([SMALL_FACTORS_NOTE] if report.small_factors_hidden else []),
+            *([MAJORITY_NOTE] if any(f.majority for f in report.factors) else []),
+            *([TEXT_FACTORS_NOTE] if any((f.by_source or {}).get(FactorSource.TEXT)
+                                         for f in report.factors) else []),
+            *([WITHOUT_TEXTS_NOTE] if report.factors_compared_without_texts else []),
+            FACTORS_NOTE]
+
+
 def problem_areas_text(report: GroupReport) -> str:
     if not report.problem_areas:
         return "Показників у проблемній зоні немає."
     return "; ".join(f"{report.indices[code].title} ({pct(report.indices[code].value)})"
                      for code in report.problem_areas) + "."
+
+
+# --------------------------------------------------------------------------- stage 7
+
+
+def conclusion_facts(period: EmployeePeriod, labels: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Conclusion about one employee: names and values, no quotes."""
+    result = period.conclusion
+    burnout, engagement, intent = (period.indices.get(code) for code in (
+        "burnout", "engagement", "attrition_intent"))
+    basis = f"Вигорання: {_level(burnout)}; залученість: {pct(engagement and engagement.value)}."
+    if result.agreement is TextAgreement.CONFIRMS:
+        basis += " Текст це підтверджує."
+    elif result.agreement is TextAgreement.ONLY_TEXT:
+        basis += " Стан визначено лише за текстом, потребує перевірки."
+    facts = [("Стан", STATE_LABELS[result.state]), ("Намір звільнитися", _level(intent)),
+             ("Підстава", basis)]
+    for title, related in (("Пов'язано з вигоранням", result.burnout_related),
+                           ("Пов'язано з наміром звільнитися", result.intent_related)):
+        if related:
+            facts.append((title, "; ".join(_related(r, labels) for r in related)))
+    return facts
+
+
+def conclusion_warnings(period: EmployeePeriod) -> list[str]:
+    result = period.conclusion
+    return [*([CONTRADICTION] if result.agreement is TextAgreement.CONTRADICTS else []),
+            *(["Потребує перевірки: текст про поточний стан не вдалося впевнено оцінити."]
+              if result.needs_review and result.agreement is not TextAgreement.ONLY_TEXT else [])]
+
+
+def _level(index: EmployeeIndex | None) -> str:
+    if index is None or index.value is None:
+        return "недостатньо даних"
+    return f"{(index.level_label or '').lower()} рівень ({pct(index.value)})"
+
+
+def _related(factor: RelatedFactor, labels: Mapping[str, str]) -> str:
+    origins = [SHORT_SOURCES[s] for s in factor.sources] + ["минула ситуація"] * factor.past
+    return f"{labels.get(factor.code, factor.code).lower()} ({', '.join(origins)})"
+
+
+def advice_facts(advice: Advice) -> list[tuple[str, str]]:
+    """All fields of TZ §11.4 except for the title and the priority."""
+    facts = [("Проблема", advice.problem), ("Дані", advice.data_basis), ("Дія", advice.action),
+             ("Очікуваний результат", advice.expected_result),
+             ("Хто і коли", f"{advice.responsible_role}, {advice.timeframe}"),
+             ("Перевірка", advice.verification)]
+    return [*facts, ("Примітка", advice.note)] if advice.note else facts
+
+
+def no_advice_text(report: GroupReport) -> str:
+    """Never «there are no problems»: part of the factors may be hidden or rare."""
+    if report.factors_hidden:
+        return FACTORS_HIDDEN
+    share = f"{number(get_library().share_bounds[0], 0)}%"
+    if report.small_factors_hidden:
+        return ("Серед факторів, які можна показати, немає таких, що стосуються щонайменше "
+                f"{share} респондентів.")
+    return f"Факторів, які стосуються щонайменше {share} респондентів, не виявлено."
+
+
+def initiative_period(data: InitiativeData) -> str:
+    start = f"{data.start_date:%d.%m.%Y}" if data.start_date else DASH
+    if data.end_date:
+        return f"{start} – {data.end_date:%d.%m.%Y}"
+    if data.planned_end_date:
+        return f"{start} – {data.planned_end_date:%d.%m.%Y} (план)"
+    return f"з {start}"
+
+
+def initiative_facts(view: InitiativeView) -> list[tuple[str, str]]:
+    data = view.data
+    return [
+        ("Команда", view.team or "Уся організація"), ("Опис", data.description or DASH),
+        ("Статус", INITIATIVE_STATUS_LABELS[data.status]), ("Період", initiative_period(data)),
+        ("Відповідальний", view.owner or DASH),
+        ("Опитування «до»", survey_label(view.baseline) if view.baseline else DASH),
+        ("Опитування «після»", survey_label(view.follow_up) if view.follow_up else DASH),
+        ("Результат і коментар", data.result_comment or DASH)]

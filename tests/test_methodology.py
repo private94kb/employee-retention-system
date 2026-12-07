@@ -18,13 +18,13 @@ from people_analytics.settings import get_settings
 
 @pytest.fixture(scope="module")
 def raw() -> dict:
-    with get_settings().methodology_path.open(encoding="utf-8") as fh:
+    with get_settings().methodology_file("v1").open(encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 
 @pytest.fixture(scope="module")
 def m():
-    return load_methodology()
+    return load_methodology(get_settings().methodology_file("v1"))
 
 
 def mutated(raw: dict, change) -> dict:
@@ -50,6 +50,18 @@ def test_v1_loads_with_all_question_ids(m):
     assert list(m.questions) == expected
     assert m.version == "v1"
     assert m.question("B7_Q5_COMMENT").comment_for == "B7_Q5"
+
+
+def test_v2_only_adds_a_question_and_keeps_every_index_comparable(m):
+    v2 = load_methodology(get_settings().methodology_file("v2"))
+    assert get_settings().methodology_version == v2.version == "v2"
+    assert set(v2.questions) - set(m.questions) == {"OPEN_8"}
+    assert not v2.question("OPEN_8").is_scored
+    assert list(v2.indices) == list(m.indices)
+    assert all(v2.item_set_hash(code) == m.item_set_hash(code) for code in m.indices)
+    assert v2.item_set_hash() != m.item_set_hash()
+    assert (v2.risk_levels, v2.problem_threshold, v2.index_factor_map, v2.dynamics) == (
+        m.risk_levels, m.problem_threshold, m.index_factor_map, m.dynamics)
 
 
 def test_v1_scales_metadata_and_factors(m):

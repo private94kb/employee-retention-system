@@ -16,10 +16,21 @@ from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
 from people_analytics.db.base import Role
-from people_analytics.db.models import AuditLog, Submission, SurveyResponse, Team, User
+from people_analytics.db.models import (
+    AuditLog,
+    Employee,
+    HRInitiative,
+    Recommendation,
+    Submission,
+    SurveyResponse,
+    Team,
+    TextAnalysis,
+    User,
+)
 from people_analytics.db.seed import seed_demo
 from people_analytics.db.session import session_scope
 from people_analytics.demo.synthetic import DemoGenerator, build_workbook
+from people_analytics.presentation import CONCLUSION_NOTE, INITIATIVE_NOTE
 from people_analytics.security.access_control import PermissionDenied, Principal, SuppressedResult
 from people_analytics.security.auth import make_gradio_auth
 from people_analytics.services.aggregation import LevelShare, SurveyInfo
@@ -30,6 +41,7 @@ from people_analytics.settings import Settings
 from people_analytics.ui import charts, context, import_tab, server
 from people_analytics.ui import components as c
 from people_analytics.ui.context import ANY, ORGANIZATION
+from people_analytics.ui.initiatives_tab import NO_INITIATIVES
 from people_analytics.ui.layout import AppLayout
 from tests.conftest import fast_hash
 
@@ -125,9 +137,10 @@ def visible_tabs(app, principal):
 def test_tabs_by_role(app):
     assert visible_tabs(app, app.hr) == [
         "dashboard", "import", "company", "team", "employee", "attrition", "burnout", "factors",
-        "dynamics", "reports"]
+        "dynamics", "recommendations", "initiatives", "reports"]
     assert visible_tabs(app, app.manager) == [
-        "dashboard", "team", "attrition", "burnout", "factors", "dynamics", "reports"]
+        "dashboard", "team", "attrition", "burnout", "factors", "dynamics", "recommendations",
+        "initiatives", "reports"]
     assert visible_tabs(app, app.admin) == ["dashboard"]
 
 
@@ -136,6 +149,7 @@ def test_every_page_fills_all_outputs_for_hr(app):
     inputs = {"team": [marketing], "employee": [0, ANY, ANY, ""], "attrition": [ORGANIZATION],
               "burnout": [marketing], "factors": [ORGANIZATION],
               "dynamics": [ORGANIZATION, ["engagement", "burnout"]],
+              "recommendations": [ORGANIZATION], "initiatives": [0, 0],
               "reports": ["team", marketing, "manager", None]}
     for p in app.layout.pages:
         result = render(app, app.hr, p.key, *inputs.get(p.key, []))
@@ -158,7 +172,7 @@ def test_manager_never_receives_pseudonyms_or_distributions_of_small_levels(app)
     own = team_id(app, "Маркетинг")
     for key, inputs in (("dashboard", []), ("team", [own]), ("attrition", [own]),
                         ("burnout", [own]), ("factors", [own]),
-                        ("dynamics", [own, ["burnout"]])):
+                        ("dynamics", [own, ["burnout"]]), ("recommendations", [own])):
         text = dump(render(app, app.manager, key, *inputs))
         assert "Маркетинг" in text
         assert not PSEUDONYM.search(text), key
@@ -168,13 +182,14 @@ def test_manager_never_receives_pseudonyms_or_distributions_of_small_levels(app)
 
 @pytest.mark.parametrize(("key", "inputs"), [
     ("company", []), ("employee", [0, ANY, ANY, ""]), ("attrition", [ORGANIZATION]),
-    ("burnout", [ORGANIZATION]), ("factors", [ORGANIZATION]), ("dynamics", [ORGANIZATION, []])])
+    ("burnout", [ORGANIZATION]), ("factors", [ORGANIZATION]), ("dynamics", [ORGANIZATION, []]),
+    ("recommendations", [ORGANIZATION])])
 def test_manager_cannot_bypass_hidden_tabs(app, key, inputs):
     with pytest.raises(PermissionDenied):
         render(app, app.manager, key, *inputs)
 
 
-@pytest.mark.parametrize("key", ["team", "attrition", "burnout", "factors"])
+@pytest.mark.parametrize("key", ["team", "attrition", "burnout", "factors", "recommendations"])
 def test_manager_cannot_open_another_team(app, key):
     with pytest.raises(PermissionDenied):
         render(app, app.manager, key, team_id(app, "Продажі"))
@@ -233,6 +248,8 @@ def test_manager_without_teams(app):
     nobody = Principal.build(app.manager.user_id, "manager_demo", Role.MANAGER)
     assert "не призначено" in render(app, nobody, "dashboard")[0]
     assert "не призначено" in render(app, nobody, "team", None)[0]
+    assert "не призначено" in render(app, nobody, "recommendations", None)[0]
+    assert NO_INITIATIVES in render(app, nobody, "initiatives", 0, None)[0]
     assert "не призначено" in render(app, nobody, "reports", "team", None, "manager", None)[0]
 
 
@@ -420,6 +437,99 @@ def test_discard_upload_touches_only_the_cache(app, tmp_path):
     other.write_bytes(b"x")
     import_tab.discard_upload(str(other))
     assert other.exists()
+
+
+# --------------------------------------------------------------------------- stage 7
+
+
+def selection(app):
+    return surveys(app)[-1].id, 0, ANY, ANY, ANY
+
+
+def values(app, result):
+    """Form fields by the order of ``InitiativesPage.fields``."""
+    return [u["value"] for u in result[-len(app.layout.initiatives.fields):]]
+
+
+def test_initiative_from_advice_and_its_form(app):
+    marketing, tab = team_id(app, "Маркетинг"), app.layout.initiatives
+    cards, form, themes = render(app, app.hr, "recommendations", marketing)
+    assert "пріоритет:" in cards and form["visible"]
+    theme = themes["value"]
+    for forged in ((app.manager, marketing, theme), (app.manager, ORGANIZATION, theme)):
+        with pytest.raises(PermissionDenied):
+            app.layout.create_initiative(*forged, *selection(app))
+    with pytest.raises(context.InvalidRequestError):
+        app.layout.create_initiative(app.hr, marketing, "unknown", *selection(app))
+
+    result = app.layout.create_initiative(app.hr, marketing, theme, *selection(app))
+    assert result[0]["selected"] == result[1] == "initiatives"
+    assert len(result) == 3 + len(tab.outputs)
+    created, fields = result[4]["value"], values(app, result)
+    assert fields[2] == marketing and fields[4] == "planned" and fields[8]
+    assert not re.search(r"\d", fields[1])  # no numbers of the survey in the description
+    with app.db.session_factory() as session:
+        row = session.get(HRInitiative, created)
+        assert row.is_demo and session.get(Recommendation, row.recommendation_id).data_basis
+
+    fields[0] = "<b>Назва</b><img src=x>"
+    fields[4], fields[7] = "completed", fields[5]
+    other = team_id(app, "Продажі")
+    team, choice = app.layout.save_initiative(app.hr, *selection(app), other, created, *fields)
+    assert (team, choice["value"]) == (0, created)  # the list of another team is left
+    saved = render(app, app.hr, "initiatives", team, created)
+    assert len(saved) == len(tab.outputs) and values(app, saved)[0] == fields[0]
+    html = saved[0] + saved[2]
+    assert "&lt;b&gt;Назва" in html and "<img" not in html
+
+    seen = render(app, app.manager, "initiatives", 0, created)
+    assert "&lt;b&gt;Назва" in seen[2] and INITIATIVE_NOTE in seen[2]
+    assert seen[3]["visible"] is False and all(u == gr.skip() for u in seen[4:])
+    assert "hr_demo" not in dump(seen[3:]) and not PSEUDONYM.search(dump(seen))
+    for target in (0, created):
+        with pytest.raises(PermissionDenied):
+            app.layout.save_initiative(app.manager, *selection(app), 0, target, *fields)
+    with pytest.raises(PermissionDenied):
+        render(app, app.manager, "initiatives", team_id(app, "Продажі"), None)
+
+
+def test_wrong_form_values(app):
+    fields = values(app, render(app, app.hr, "initiatives", 0, 0))
+    fields[0], fields[8] = "Назва", ["workload"]
+    for position, wrong, message in ((5, "2026-12-07", "ДД.ММ.РРРР"), (5, "31.02.2026", "Початок"),
+                                     (2, None, "команду"), (4, "done", "статус")):
+        bad = [*fields[:position], wrong, *fields[position + 1:]]
+        with pytest.raises(context.InvalidRequestError, match=message):
+            app.layout.save_initiative(app.hr, *selection(app), 0, 0, *bad)
+
+
+def test_initiative_of_the_organisation_is_hidden_from_managers(app):
+    fields = values(app, render(app, app.hr, "initiatives", 0, 0))
+    fields[0], fields[8] = "Загальна ініціатива", ["workload"]
+    created = app.layout.save_initiative(app.hr, *selection(app), 0, 0, *fields)[1]["value"]
+    text = dump(render(app, app.manager, "initiatives", 0, created))
+    assert "Загальна ініціатива" not in text
+
+
+def test_profile_has_conclusion_advice_and_analysis(app):
+    with app.db.session_factory() as session:
+        employee, phrase = session.execute(
+            select(Employee.pseudonymous_id, TextAnalysis.key_phrases)
+            .join(Submission, Submission.employee_id == Employee.id)
+            .join(SurveyResponse, SurveyResponse.submission_id == Submission.id)
+            .join(TextAnalysis, TextAnalysis.response_id == SurveyResponse.id)
+            .where(Submission.survey_id == surveys(app)[-1].id, TextAnalysis.needs_review.is_(True),
+                   func.json_array_length(TextAnalysis.key_phrases) > 0).limit(1)).one()
+    result = render(app, app.hr, "employee", 0, ANY, ANY, employee)
+    profile, answers = result[2]["value"], result[4]["value"]
+    assert "Висновок системи" in profile and CONCLUSION_NOTE in profile
+    assert "Рекомендації для розмови" in profile
+    assert "Автоматичний аналіз" in answers and "Потребує перевірки" in answers
+    assert f"«{c.esc(phrase[0])}»" in answers and f"«{c.esc(phrase[0])}»" not in profile
+    limited = Principal(app.hr.user_id, "hr_demo", Role.HR, frozenset(),
+                        app.hr.permissions - {"view_text_responses"})
+    assert "Автоматичний аналіз" not in dump(render(app, limited, "employee", 0, ANY, ANY,
+                                                    employee))
 
 
 # --------------------------------------------------------------------------- PDF reports

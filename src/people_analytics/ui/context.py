@@ -34,6 +34,8 @@ from people_analytics.services.analytics_service import (
     PeriodResult,
 )
 from people_analytics.services.import_service import ImportService
+from people_analytics.services.initiative_service import InitiativeService
+from people_analytics.services.recommendation_service import RecommendationService
 from people_analytics.services.reporting_service import ReportingService
 from people_analytics.settings import Settings
 
@@ -59,7 +61,9 @@ class AppContext:
         self.db, self.settings = db, settings
         self.analytics = AnalyticsService(db.session_factory, settings)
         self.imports = ImportService(db.session_factory, settings)
-        self.reports = ReportingService(self.analytics)
+        self.advice = RecommendationService(self.analytics)
+        self.initiatives = InitiativeService(self.analytics)
+        self.reports = ReportingService(self.analytics, self.initiatives)
 
     # -- current user ----------------------------------------------------------------
 

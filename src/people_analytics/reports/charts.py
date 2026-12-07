@@ -111,8 +111,8 @@ def history(periods: Sequence[str], series: Sequence[Series]) -> bytes:
 
 
 def factor_bars(factors: Sequence[FactorStat]) -> bytes:
-    """Share of respondents per factor, the most frequent ones."""
-    top = factors[:MAX_FACTORS]
+    """Share of respondents per factor, the most frequent ones. Hidden shares are left out."""
+    top = [f for f in factors if f.share is not None][:MAX_FACTORS]
     figure, axes = _figure(0.5 + 0.32 * len(top))
     axes.barh(range(len(top)), [f.share for f in top], height=0.6, color=INDEX_PALETTE[0])
     for y, factor in enumerate(top):

@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
     config_dir: Path = PROJECT_ROOT / "config"
-    methodology_version: str = "v1"
+    methodology_version: str = "v2"
 
     min_group_size: int = Field(default=5, ge=2)
     max_upload_mb: int = Field(default=20, ge=1)
@@ -86,7 +86,10 @@ class Settings(BaseSettings):
 
     @property
     def methodology_path(self) -> Path:
-        return self.config_dir / "methodology" / f"{self.methodology_version}.yaml"
+        return self.methodology_file(self.methodology_version)
+
+    def methodology_file(self, version: str) -> Path:
+        return self.config_dir / "methodology" / f"{version}.yaml"
 
 
 @lru_cache(maxsize=1)

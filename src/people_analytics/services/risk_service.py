@@ -17,6 +17,7 @@ class FactorSource(enum.StrEnum):
     INDEX = "index"  # a low domain index or a high risk index
     MENTION = "mention"  # one of several options chosen by the employee (B7_Q4)
     MAIN = "main"  # the single most important factor named by the employee (B7_Q5)
+    TEXT = "text"  # named in an open answer about the present, found by the dictionary
 
 
 FactorMap = dict[str, frozenset[FactorSource]]
@@ -46,7 +47,8 @@ def is_problem(methodology: Methodology, index_code: str, value: float | None) -
 
 def submission_factors(methodology: Methodology, indices: Mapping[str, IndexValue],
                        choices: Mapping[str, Iterable[str]], *,
-                       exclude_indices: Iterable[str] = ()) -> FactorMap:
+                       exclude_indices: Iterable[str] = (),
+                       text_factors: Iterable[str] = ()) -> FactorMap:
     """Factors of one questionnaire with the reasons why each was reported.
 
     ``choices`` maps multi-choice question ids to chosen option codes. ``exclude_indices`` drops
@@ -64,4 +66,6 @@ def submission_factors(methodology: Methodology, indices: Mapping[str, IndexValu
         for factor in methodology.choice_factors(question_id, codes):
             found.setdefault(factor, set()).add(
                 FactorSource.MAIN if single else FactorSource.MENTION)
+    for factor in text_factors:
+        found.setdefault(factor, set()).add(FactorSource.TEXT)
     return {code: frozenset(found[code]) for code in methodology.factors if code in found}
