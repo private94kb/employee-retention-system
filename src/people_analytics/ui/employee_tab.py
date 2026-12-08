@@ -12,15 +12,22 @@ from typing import Any
 import gradio as gr
 import pandas as pd
 
-from people_analytics.db.base import EventOutcome, EventSource
+from people_analytics.db.base import EventOutcome, EventSource, ModelStatus
+from people_analytics.ml.config import ModelKind
+from people_analytics.ml.dataset import CHANGE
 from people_analytics.presentation import (
     ADVICE_NOTE,
+    ALGORITHM_LABELS,
     CONCLUSION_NOTE,
+    CONTRIBUTION_NOTE,
+    DEMO_MODEL_NOTE,
     KEY_INDICES,
     ORIGIN_LABELS,
+    RELIABILITY_NOTES,
     STATUS_LABELS,
     conclusion_facts,
     conclusion_warnings,
+    local_time,
 )
 from people_analytics.security.access_control import Permission, Principal
 from people_analytics.services.analytics_service import (
@@ -32,6 +39,7 @@ from people_analytics.services.analytics_service import (
     SurveyOptions,
 )
 from people_analytics.services.dynamics_service import Change
+from people_analytics.services.model_service import ContributionView, PredictionView
 from people_analytics.services.nlp_service import TextResult, summary
 from people_analytics.services.recommendation_service import Advice
 from people_analytics.services.risk_service import FactorSource
@@ -117,6 +125,8 @@ class EmployeePage(Page):
                                                    query.compare_to)
             current = period or data.periods[-1]
             body += [conclusion(data, current), assessment(data, current, changes)]
+            if principal.has(Permission.VIEW_PREDICTIONS):
+                body.append(forecasts(self.ctx.models.employee_predictions(principal, employee)))
             if principal.has(Permission.VIEW_RECOMMENDATIONS):
                 body.append(advice_section(
                     self.ctx.advice.employee(principal, employee, current.survey.id)))
@@ -200,6 +210,51 @@ def assessment(data: EmployeeProfile, period: EmployeePeriod,
         c.muted(f"Намір звільнитися. {c.INTENT_NOTE}"), c.muted(f"Вигорання. {c.BURNOUT_NOTE}"),
         c.heading("Фактори ризику"),
         factors if period.factors else c.muted("Факторів не виявлено.")])
+
+
+def forecasts(rows: Sequence[PredictionView]) -> str:
+    parts = [c.heading("Прогноз моделі")]
+    if not rows:
+        return "".join([*parts, c.muted("Прогнозу немає: його рахує HR на вкладці «Моделі», коли "
+                                        "є придатна модель і свіжа анкета.")])
+    for p in rows:
+        attrition = p.kind is ModelKind.ATTRITION
+        if p.status is ModelStatus.DEMO:
+            parts.append(c.banner(DEMO_MODEL_NOTE, "demo"))
+        level = LEVEL_LABELS.get(p.level or "", c.DASH)
+        parts.append(c.facts([
+            ("Що прогнозується", f"звільнення за власним бажанням протягом {p.horizon_months} міс. "
+             "після анкети" if attrition else "індекс вигорання в наступному опитуванні"),
+            ("Оцінка", f"{percent(p.probability)}; у середньому {percent(p.base_rate)}"
+             if attrition else c.pct(p.value)),
+            ("Рівень", f"{level} (порівняно із середньою часткою звільнень)" if attrition
+             else level),
+            ("Анкета", f"{p.survey_code or c.DASH}, {day(p.snapshot_date)}"),
+            ("Модель", f"{p.model_name}, {ALGORITHM_LABELS[p.algorithm]}"),
+            ("Розраховано", local_time(p.created_at))]))
+        if p.reliability in RELIABILITY_NOTES:
+            parts.append(c.banner(RELIABILITY_NOTES[p.reliability], "warning"))
+        if p.contributions:
+            parts += [c.table(("Що вплинуло на оцінку", "Значення", "Напрям"), [
+                [c.esc(x.title), feature_value(x), "підвищує" if x.raises else "знижує"]
+                for x in p.contributions]), c.muted(CONTRIBUTION_NOTE)]
+    return "".join([*parts, c.muted(
+        "Прогноз може помилятися й не гарантує, що подія станеться. Не приймайте лише за ним "
+        "рішень про людину.")])
+
+
+def percent(share: float | None) -> str:
+    return c.pct(None if share is None else share * 100)
+
+
+def feature_value(x: ContributionView) -> str:
+    if x.value is None:
+        return "немає даних"
+    if x.feature in ("role_changed", "comp_changed", "has_previous"):
+        return "так" if x.value else "ні"
+    if x.feature.startswith(CHANGE):
+        return c.points(x.value)
+    return c.number(x.value) if x.feature == "tenure" else c.pct(x.value)
 
 
 def history_table(data: EmployeeProfile) -> str:

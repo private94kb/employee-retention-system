@@ -96,6 +96,38 @@ def test_stage_7_migration_goes_down_and_up(db, settings):
         assert s.scalars(select(Team.name)).all() == ["А"]
 
 
+def test_stage_8_migration_keeps_data(db, settings):
+    from alembic import command
+
+    from people_analytics.db.session import alembic_config, sqlite_url
+
+    config = alembic_config(sqlite_url(settings.database_path))
+    db.dispose()
+    command.downgrade(config, "0003")
+    with db.engine.begin() as conn:
+        for statement in (
+                "INSERT INTO methodology_versions (id, version, title, status, yaml_snapshot, "
+                "item_set_hash, index_hashes, loaded_at) VALUES "
+                "(1, 'v', 't', 's', '', 'h', '{}', '2026-01-01 00:00:00')",
+                "INSERT INTO surveys (id, code, name, survey_date, methodology_version_id, "
+                "is_demo, created_at) VALUES (1, 'S1', 'S1', '2026-01-01', 1, 0, "
+                "'2026-01-01 00:00:00')",
+                "INSERT INTO employees (id, pseudonymous_id, active, is_demo, created_at) VALUES "
+                "(1, 'E-1', 1, 0, '2026-01-01 00:00:00')",
+                "INSERT INTO teams (id, name, active, created_at) VALUES (1, 'A', 1, "
+                "'2026-01-01 00:00:00')",
+                "INSERT INTO submissions (employee_id, survey_id, team_id_snapshot, context, "
+                "submitted_at, created_at) VALUES (1, 1, 1, '{}', '2026-01-01', "
+                "'2026-01-01 00:00:00')"):
+            conn.exec_driver_sql(statement)
+    command.upgrade(config, "head")
+    test_migration_matches_models(db)
+    with db.session_factory() as s:
+        submission = s.scalars(select(Submission)).one()  # not lost with a rebuilt parent table
+        assert submission.survey.code == "S1"
+        assert submission.survey.terminations_known_until is None
+
+
 def test_migration_is_idempotent(db, settings):
     from people_analytics.db.session import init_database
 

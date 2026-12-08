@@ -33,6 +33,8 @@ from people_analytics.db.models import (
     EmployeeMetric,
     ImportLog,
     MethodologyVersion,
+    ModelVersion,
+    Prediction,
     Question,
     Submission,
     Survey,
@@ -978,3 +980,70 @@ def test_failed_calculation_rolls_the_import_back(service, hr, db, upload, metho
         service.commit(hr, preview)
     after = counts(db)
     assert after["submissions"] == after["employees"] == after["survey_responses"] == 0
+
+
+# --------------------------------------------------------------------------- stage 8: terminations
+
+
+def known_until(db):
+    with db.session_factory() as s:
+        return s.scalars(select(Survey.terminations_known_until)).one()
+
+
+def dated_book(methodology, value, terminations=(), employee="DEMO-1"):
+    return make_book(methodology, [make_row(methodology, employee)], terminations=terminations,
+                     info={ds.INFO_KNOWN_UNTIL: value})
+
+
+@pytest.mark.parametrize("value", ["2026-11-30", "30.11.2026", datetime(2026, 11, 30)])
+def test_known_until_is_stored_with_the_survey(service, hr, db, upload, methodology, value):
+    run(service, hr, upload(dated_book(methodology, value)))
+    assert known_until(db) == date(2026, 11, 30)
+
+
+def test_no_known_until_by_default(service, hr, db, upload, methodology):
+    left = {"employee_id": "DEMO-1", "termination_date": date(2026, 5, 1)}
+    run(service, hr, upload(make_book(methodology, [make_row(methodology)],
+                                      terminations=[left])))
+    assert known_until(db) is None  # the last termination does not replace the date
+
+
+@pytest.mark.parametrize("value", ["2026-12-07", "колись"])
+def test_wrong_known_until_is_dropped(service, hr, db, upload, methodology, value):
+    preview = service.preview(hr, upload(dated_book(methodology, value)))
+    issue, = find(preview, "known_until")
+    assert issue.effect is Effect.DROPS_VALUE and issue.sheet == ds.SHEET_INFO
+    service.commit(hr, preview, confirm_partial=True)
+    assert known_until(db) is None
+
+
+def test_rejected_termination_makes_the_date_untrue(service, hr, db, upload, methodology):
+    broken = {"employee_id": "DEMO-2", "termination_date": "не дата"}
+    preview = service.preview(hr, upload(dated_book(methodology, "2026-11-30", [broken])))
+    assert find(preview, "known_until")
+    service.commit(hr, preview, confirm_partial=True)
+    assert known_until(db) is None
+
+
+def test_newer_file_moves_the_date_forward_only(service, hr, db, upload, methodology):
+    for n, (value, expected) in enumerate((("2026-09-30", date(2026, 9, 30)),
+                                           ("2026-11-30", date(2026, 11, 30)),
+                                           ("2026-10-31", date(2026, 11, 30)))):
+        run(service, hr, upload(dated_book(methodology, value), f"{n}.xlsx"),
+            policy=DuplicatePolicy.SKIP)
+        assert known_until(db) == expected
+
+
+def test_replaced_answers_delete_predictions(service, hr, db, upload, methodology):
+    run(service, hr, upload(make_book(methodology, [
+        make_row(methodology, "DEMO-1"), make_row(methodology, "DEMO-2")]), "one.xlsx"))
+    with session_scope(db.session_factory) as s:
+        model = ModelVersion(name="m", model_type="attrition", algorithm="logistic")
+        s.add(model)
+        s.flush()
+        s.add_all(Prediction(employee_id=i, prediction_type="attrition", probability=0.5,
+                             model_version_id=model.id) for i in s.scalars(select(Employee.id)))
+    run(service, hr, upload(make_book(methodology, [make_row(methodology, "DEMO-1", B2_Q1=1)]),
+                            "two.xlsx"), policy=DuplicatePolicy.REPLACE, confirm_replace=True)
+    with db.session_factory() as s:
+        assert s.scalar(select(func.count()).select_from(Prediction)) == 1

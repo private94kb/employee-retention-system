@@ -1,12 +1,20 @@
 """Excel template and DEMO data generator."""
 
+import hashlib
 from collections import Counter
 
 import pytest
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from people_analytics import data_schema as ds
-from people_analytics.demo.synthetic import WAVES, DemoGenerator, write_demo, write_template
+from people_analytics.demo import synthetic
+from people_analytics.demo.synthetic import (
+    LONG_PLAN,
+    WAVES,
+    DemoGenerator,
+    write_demo,
+    write_template,
+)
 from people_analytics.methodology import load_methodology
 from people_analytics.settings import get_settings
 
@@ -147,3 +155,43 @@ def test_template_is_empty_with_dropdowns(tmp_path, m):
     assert [c.value for c in reference[1]][:6] == [
         "code", "block", "text", "scale", "required", "notes",
     ]
+
+
+# --------------------------------------------------------------------------- stage 8: long file
+
+
+@pytest.fixture(scope="module")
+def long_dataset(m):
+    return DemoGenerator(m, seed=42, plan=LONG_PLAN).generate()
+
+
+def test_short_demo_is_unchanged(m):
+    """Screens and figures of the earlier stages were checked on exactly this data."""
+    data = DemoGenerator(m, seed=42).generate()
+    digest = hashlib.sha256(repr((data.responses, data.retro, data.terminations)).encode())
+    assert digest.hexdigest() == ("efc376d1e6c28a76e917047b7b347468"
+                                  "254a21f78dbf40232badd5506de846e4")
+    assert data.info[ds.INFO_KNOWN_UNTIL] == "2026-11-30"
+
+
+def test_long_demo_size(long_dataset):
+    waves = Counter(r["survey_id"] for r in long_dataset.responses)
+    assert len(waves) == 8 and min(waves.values()) >= 270
+    assert long_dataset.info[ds.INFO_KNOWN_UNTIL] == "2026-11-30"
+    assert long_dataset.info[ds.INFO_DATASET_TYPE] == ds.DATASET_DEMO
+
+
+def test_long_and_short_demo_do_not_overlap(m, dataset, long_dataset):
+    for column in ("employee_id", "survey_id"):
+        assert not ({r[column] for r in dataset.responses}
+                    & {r[column] for r in long_dataset.responses})
+
+
+def test_long_demo_file_name(tmp_path, m, monkeypatch):
+    monkeypatch.setattr(synthetic, "build_workbook", lambda *_: Workbook())
+    assert write_demo(tmp_path, 42, m, LONG_PLAN).name == "DEMO_long_survey_v2_seed42.xlsx"
+
+
+def test_template_has_a_place_for_the_date(tmp_path, m):
+    wb = load_workbook(write_template(tmp_path, m))
+    assert ds.INFO_KNOWN_UNTIL in {r["key"] for r in sheet_rows(wb[ds.SHEET_INFO])}

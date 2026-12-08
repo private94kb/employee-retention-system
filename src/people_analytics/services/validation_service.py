@@ -150,6 +150,7 @@ class ValidationResult:
     events: list[ParsedEvent] = field(default_factory=list)
     issues: list[ImportIssue] = field(default_factory=list)
     sheet_rows: dict[str, int] = field(default_factory=dict)  # non-blank rows per sheet
+    known_until: date | None = None  # terminations are complete up to this day
 
     @property
     def rows_total(self) -> int:
@@ -375,6 +376,7 @@ class WorkbookValidator:
         events = [self._retro(r, pseudonymizer) for r in rows[ds.SHEET_RETRO]]
         events += [self._termination(r, pseudonymizer) for r in rows[ds.SHEET_TERMINATIONS]]
         result.events = self._unique_events([e for e in events if e is not None], result.issues)
+        result.known_until = self._known_until(raw, result.issues)
 
         for item, sheet in [*((s, ds.SHEET_RESPONSES) for s in result.submissions),
                             *((e, e.sheet) for e in result.events)]:
@@ -406,6 +408,26 @@ class WorkbookValidator:
                     f"Файл створено за іншою методикою, ніж активна {self.m.version}.",
                     "Візьміть шаблон активної версії або змініть PA_METHODOLOGY_VERSION.",
                     ds.SHEET_INFO, column=key, value=value))
+
+    def _known_until(self, raw: RawWorkbook, issues: list[ImportIssue]) -> date | None:
+        """The day up to which the file lists all terminations, if it can be trusted."""
+        value = raw.info.get(ds.INFO_KNOWN_UNTIL)
+        if is_blank(value):
+            return None
+        day = parse_date(value)
+        if day is None or not MIN_DATE <= day <= self.today:
+            message = "Некоректна дата, до якої відомі всі звільнення."
+            hint = "Вкажіть дату не пізніше сьогодні у форматі РРРР-ММ-ДД."
+        elif any(i.sheet == ds.SHEET_TERMINATIONS and i.effect is Effect.REJECTS_ROW
+                 for i in issues):
+            message = ("Дату, до якої відомі всі звільнення, не збережено: частину рядків "
+                       f"аркуша «{ds.SHEET_TERMINATIONS}» відхилено.")
+            hint = "Виправте ці рядки й імпортуйте файл знову."
+        else:
+            return day
+        issues.append(ImportIssue("known_until", Effect.DROPS_VALUE, message, hint,
+                                  ds.SHEET_INFO, column=ds.INFO_KNOWN_UNTIL, value=value))
+        return None
 
     def _read_sheet(self, raw: RawWorkbook, spec: ds.SheetSpec,
                     result: ValidationResult) -> list[_Row]:

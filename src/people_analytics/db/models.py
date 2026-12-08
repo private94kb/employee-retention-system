@@ -172,6 +172,9 @@ class Survey(Base):
     survey_date: Mapped[date] = mapped_column(Date)
     methodology_version_id: Mapped[int] = mapped_column(ForeignKey("methodology_versions.id"))
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
+    # All terminations of the respondents are recorded up to this day. Without it nobody can be
+    # said to have stayed, so the survey is not used for the attrition model.
+    terminations_known_until: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     methodology_version: Mapped[MethodologyVersion] = relationship()
@@ -391,6 +394,7 @@ class ModelVersion(Base):
     metrics: Mapped[JSONDict] = mapped_column(JSON, default=dict)
     parameters: Mapped[JSONDict] = mapped_column(JSON, default=dict)
     artifact_path: Mapped[str | None] = mapped_column(String(512))
+    artifact_sha256: Mapped[str | None] = mapped_column(String(64))  # checked before loading
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
@@ -400,6 +404,9 @@ class Prediction(Base):
         CheckConstraint("employee_id IS NOT NULL OR team_id IS NOT NULL", name="subject"),
         CheckConstraint("probability IS NULL OR (probability >= 0 AND probability <= 1)",
                         name="probability_range"),
+        CheckConstraint(
+            "predicted_value IS NULL OR (predicted_value >= 0 AND predicted_value <= 100)",
+            name="value_range"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -410,6 +417,7 @@ class Prediction(Base):
     survey_id: Mapped[int | None] = mapped_column(ForeignKey("surveys.id", ondelete="SET NULL"))
     prediction_type: Mapped[str] = mapped_column(String(32))
     probability: Mapped[float | None] = mapped_column(Float)
+    predicted_value: Mapped[float | None] = mapped_column(Float)  # expected index, 0–100
     risk_level: Mapped[str | None] = mapped_column(String(16))
     horizon_months: Mapped[int | None] = mapped_column(Integer)
     model_version_id: Mapped[int] = mapped_column(ForeignKey("model_versions.id"))

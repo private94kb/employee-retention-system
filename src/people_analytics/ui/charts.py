@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from html import escape
 
 import plotly.graph_objects as go
@@ -102,6 +102,26 @@ def factor_bars(factors: Sequence[FactorStat], title: str, limit: int = 10) -> g
     _layout(fig, title, 100 + 34 * len(top))
     fig.update_xaxes(range=[0, 105], **PERCENT_TICKS)
     return fig.update_yaxes(autorange="reversed", showgrid=False, tickfont={"color": INK})
+
+
+def calibration(bins: Sequence[Mapping[str, float]]) -> go.Figure:
+    """Expected and actual share of leavers in groups of equal size."""
+    top = min(100, 10 * (int(max(max(b["predicted"], b["observed"]) for b in bins) * 10) + 1))
+    fig = go.Figure(go.Scatter(
+        x=[0, top], y=[0, top], mode="lines", line={"color": MUTED, "width": 1, "dash": "dash"},
+        name="Ідеальний збіг", hoverinfo="skip"))
+    fig.add_scatter(
+        x=[b["predicted"] * 100 for b in bins], y=[b["observed"] * 100 for b in bins],
+        mode="lines+markers", name="Модель", line={"color": BLUE, "width": 2},
+        marker={"size": 9, "line": {"color": SURFACE, "width": 2}},
+        customdata=[b["n"] for b in bins], cliponaxis=False,
+        hovertemplate="Прогноз: %{x:.1f}%<br>Насправді: %{y:.1f}%<br>Анкет: %{customdata}"
+                      "<extra></extra>")
+    _layout(fig, "Калібрування: чи збігається прогнозована частка звільнень із фактичною", 360,
+            legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 0})
+    fig.update_layout(margin={"t": 80})
+    fig.update_xaxes(range=[0, top], ticksuffix="%", title="Середній прогноз у групі")
+    return fig.update_yaxes(range=[0, top], ticksuffix="%", title="Звільнилися насправді")
 
 
 # --------------------------------------------------------------------------- lines

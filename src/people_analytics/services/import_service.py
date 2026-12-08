@@ -25,7 +25,7 @@ from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 
 from people_analytics import data_schema as ds
@@ -36,6 +36,7 @@ from people_analytics.db.models import (
     Employee,
     ImportLog,
     MethodologyVersion,
+    Prediction,
     Submission,
     Survey,
     SurveyResponse,
@@ -474,6 +475,7 @@ class ImportService:
         session.flush()
         self._insert(session, log, submissions, events, preview.methodology or self.methodology,
                      is_demo=data.dataset_type is DatasetType.DEMO)
+        self._extend_known_terminations(session, data)
         # Same transaction: a stored questionnaire always has its indices (TZ §19, scenario 1).
         calculated = store_metrics(session, session.scalars(
             select(Submission.id).where(Submission.import_id == log.id)).all())
@@ -503,7 +505,12 @@ class ImportService:
         journal = []
         for c in conflicts:
             model = Submission if c.sheet == ds.SHEET_RESPONSES else AttritionEvent
-            session.delete(session.get_one(model, c.existing_id))
+            record = session.get_one(model, c.existing_id)
+            if isinstance(record, Submission):
+                # They were made from the old answers (or from a change since them).
+                session.execute(delete(Prediction).where(
+                    Prediction.employee_id == record.employee_id))
+            session.delete(record)
             journal.append({
                 "sheet": c.sheet, "row": c.row, "employee": c.employee, "survey": c.survey,
                 "previous_id": c.existing_id, "previous_import_id": c.existing_import_id,
@@ -512,6 +519,16 @@ class ImportService:
             })
         session.flush()  # before inserting rows with the same unique key
         return journal
+
+    @staticmethod
+    def _extend_known_terminations(session: Session, data: ValidationResult) -> None:
+        """Also for skipped duplicates: the same survey often comes again with new leavers."""
+        if data.known_until is None:
+            return
+        for survey in session.scalars(select(Survey).where(
+                Survey.code.in_({s.survey for s in data.submissions}))):
+            survey.terminations_known_until = max(
+                data.known_until, survey.terminations_known_until or data.known_until)
 
     def _insert(self, session: Session, log: ImportLog, submissions: list[ParsedSubmission],
                 events: list[ParsedEvent], methodology: Methodology, *, is_demo: bool) -> None:
