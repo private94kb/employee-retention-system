@@ -40,6 +40,7 @@ class AuditAction(enum.StrEnum):
     PERMISSION_CHANGE = "permission_change"
     MODEL_TRAIN = "model_train"
     MODEL_STATUS_CHANGE = "model_status_change"
+    MODEL_PREDICT = "model_predict"
     IDENTITY_ACCESS = "identity_access"
     BACKUP = "backup"
 

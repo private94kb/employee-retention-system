@@ -45,6 +45,7 @@ TERMINATION_TYPES = {
 INFO_DATASET_TYPE = "dataset_type"
 INFO_METHODOLOGY_VERSION = "methodology_version"
 INFO_ITEM_SET_HASH = "item_set_hash"
+INFO_KNOWN_UNTIL = "terminations_known_until"  # every termination up to this day is listed
 DATASET_DEMO = "DEMO"
 DATASET_TEMPLATE = "TEMPLATE"
 DATASET_REAL = "REAL"

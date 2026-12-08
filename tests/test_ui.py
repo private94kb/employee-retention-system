@@ -137,11 +137,11 @@ def visible_tabs(app, principal):
 def test_tabs_by_role(app):
     assert visible_tabs(app, app.hr) == [
         "dashboard", "import", "company", "team", "employee", "attrition", "burnout", "factors",
-        "dynamics", "recommendations", "initiatives", "reports"]
+        "dynamics", "recommendations", "initiatives", "models", "reports"]
     assert visible_tabs(app, app.manager) == [
         "dashboard", "team", "attrition", "burnout", "factors", "dynamics", "recommendations",
         "initiatives", "reports"]
-    assert visible_tabs(app, app.admin) == ["dashboard"]
+    assert visible_tabs(app, app.admin) == ["dashboard", "models"]
 
 
 def test_every_page_fills_all_outputs_for_hr(app):
@@ -150,6 +150,7 @@ def test_every_page_fills_all_outputs_for_hr(app):
               "burnout": [marketing], "factors": [ORGANIZATION],
               "dynamics": [ORGANIZATION, ["engagement", "burnout"]],
               "recommendations": [ORGANIZATION], "initiatives": [0, 0],
+              "models": ["attrition", "demo", [], None],
               "reports": ["team", marketing, "manager", None]}
     for p in app.layout.pages:
         result = render(app, app.hr, p.key, *inputs.get(p.key, []))
@@ -676,3 +677,82 @@ def test_cache_is_emptied_at_start(tmp_path, monkeypatch):
     (settings.upload_cache_dir / "left.xlsx").write_bytes(b"x")
     server.prepare_cache(settings)
     assert list(settings.upload_cache_dir.iterdir()) == []
+
+
+# --------------------------------------------------------------------------- stage 8: models
+
+
+def demo_ids(app):
+    return [s.id for s in app.ctx.models.surveys(app.hr, is_demo=True)]
+
+
+def models_page(app, principal, kind, source="demo", chosen=None, model=None):
+    result = render(app, principal, "models", kind, source,
+                    demo_ids(app) if chosen is None else chosen, model)
+    names = ("header", "surveys", "known_row", "known", "readiness", "train", "model", "details",
+             "chart", "activate", "predict")
+    return SimpleNamespace(**dict(zip(names, result, strict=True)))
+
+
+def test_models_page_explains_what_is_missing(app):
+    for principal in (app.hr, app.admin):
+        shown = models_page(app, principal, "attrition")
+        assert "Даних для навчання недостатньо" in shown.readiness
+        assert "Що зібрати" in shown.readiness and "Ще одна хвиля" in shown.readiness
+        assert shown.train["interactive"] is False
+        assert "DEMO" in shown.header and "30.11.2026" in shown.known["value"]
+        assert not PSEUDONYM.search(dump(list(vars(shown).values())))
+
+
+def test_models_page_choice_of_surveys(app):
+    ids = demo_ids(app)
+    assert models_page(app, app.hr, "burnout", chosen=ids[:1]).surveys["value"] == ids[:1]
+    assert "Оберіть хоча б одне" in models_page(app, app.hr, "burnout", chosen=[]).readiness
+    assert models_page(app, app.hr, "burnout", chosen=[999]).surveys["value"] == ids
+    real = models_page(app, app.hr, "burnout", source="real", chosen=ids)
+    assert "ще немає" in real.readiness and real.train["interactive"] is False
+
+
+def test_only_hr_works_with_forecasts(app):
+    layout = app.layout
+    assert models_page(app, app.hr, "attrition").known_row["visible"]
+    assert not models_page(app, app.admin, "attrition").known_row["visible"]
+    with pytest.raises(PermissionDenied):
+        layout.models.save_known(app.admin, demo_ids(app), "")
+    with pytest.raises(PermissionDenied):
+        render(app, app.manager, "models", "attrition", "demo", demo_ids(app), None)
+
+
+def test_saving_the_date(app):
+    page_ = app.layout.models
+    page_.save_known(app.hr, demo_ids(app), "")
+    assert "дату звільнень не вказано" in dump(models_page(app, app.hr, "attrition").surveys)
+    page_.save_known(app.hr, demo_ids(app), "30.11.2026")
+    assert models_page(app, app.hr, "attrition").known["value"] == "30.11.2026"
+
+
+def test_empty_date_does_not_erase_different_dates(app):
+    ids, page_ = demo_ids(app), app.layout.models
+    page_.save_known(app.hr, ids[:1], "01.11.2026")
+    assert models_page(app, app.hr, "attrition").known["value"] == ""
+    with pytest.raises(context.InvalidRequestError, match="різні дати"):
+        page_.save_known(app.hr, ids, "")
+    page_.save_known(app.hr, ids, "30.11.2026")
+
+
+def test_training_and_forecast_in_the_profile(app):
+    with app.db.session_factory() as s:
+        person = s.scalar(select(Employee.pseudonymous_id).join(Submission).where(
+            Employee.active.is_(True), Submission.survey_id == surveys(app)[-1].id).limit(1))
+    assert "Прогнозу немає" in render(app, app.hr, "employee", 0, ANY, ANY, person)[2]["value"]
+    update = app.layout.models.train(app.admin, "burnout", demo_ids(app))  # without forecasts
+    for principal, can_predict in ((app.admin, False), (app.hr, True)):
+        shown = models_page(app, principal, "burnout", model=update["value"])
+        assert "Демонстраційна модель на синтетичних даних" in shown.details
+        assert "«Як зараз»" in shown.details and "MAE" in shown.details
+        assert shown.predict["visible"] is can_predict and not shown.activate["visible"]
+    app.layout.models.predict(app.hr, update["value"])
+    profile = render(app, app.hr, "employee", 0, ANY, ANY, person)[2]["value"]
+    for text in ("Демонстраційна модель на синтетичних даних", "Внесок у прогноз, а не причина",
+                 "індекс вигорання в наступному опитуванні", "burnout-"):
+        assert text in profile

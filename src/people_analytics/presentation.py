@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from people_analytics.db.base import InitiativeStatus, MetricStatus
+from people_analytics.db.base import InitiativeStatus, MetricStatus, ModelStatus
+from people_analytics.ml.config import ModelKind
+from people_analytics.ml.predict import Reliability
 from people_analytics.services.aggregation import FactorStat, GroupReport, SurveyInfo
 from people_analytics.services.analytics_service import EmployeeIndex, EmployeePeriod, GroupFilters
 from people_analytics.services.conclusion_service import RelatedFactor, State, TextAgreement
@@ -74,6 +77,20 @@ INITIATIVE_STATUS_LABELS = {
     InitiativeStatus.PLANNED: "заплановано", InitiativeStatus.IN_PROGRESS: "у роботі",
     InitiativeStatus.COMPLETED: "завершено", InitiativeStatus.CANCELLED: "скасовано"}
 
+MODEL_KIND_LABELS = {ModelKind.ATTRITION: "Відтік", ModelKind.BURNOUT: "Вигорання"}
+MODEL_STATUS_LABELS = {
+    ModelStatus.DRAFT: "чернетка", ModelStatus.DEMO: "демонстраційна",
+    ModelStatus.ACTIVE: "активна", ModelStatus.REJECTED: "відхилена"}
+ALGORITHM_LABELS = {
+    "logistic": "логістична регресія", "ridge": "гребенева регресія",
+    "forest": "випадковий ліс", "boosting": "градієнтний бустинг"}
+DEMO_MODEL_NOTE = "Демонстраційна модель на синтетичних даних. Її прогнози нікого не стосуються."
+CONTRIBUTION_NOTE = ("Внесок у прогноз, а не причина. Пов'язані показники ділять внесок між собою, "
+                     "тому напрям окремого показника може здаватися нелогічним.")
+RELIABILITY_NOTES = {
+    Reliability.MISSING: "Надійність знижена: бракує багатьох даних, зокрема може не бути "
+                         "попередньої анкети.",
+    Reliability.OUTSIDE: "Надійність знижена: у навчальних даних не було таких значень."}
 KEY_INDICES = ("engagement", "burnout", "attrition_intent")
 TEAM_COLUMNS = {"engagement": "Залученість", "burnout": "Ризик вигорання",
                 "attrition_intent": "Намір звільнитися"}
@@ -102,6 +119,11 @@ def number(value: float | None, digits: int = 1) -> str:
     if float(text) == 0:
         text = text.lstrip("-")
     return text.replace("-", "−").replace(".", ",")
+
+
+def local_time(value: datetime) -> str:
+    """Stored times are UTC without a time zone."""
+    return f"{value.replace(tzinfo=UTC).astimezone():%d.%m.%Y %H:%M}"
 
 
 def pct(value: float | None) -> str:

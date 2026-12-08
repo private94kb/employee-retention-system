@@ -4,7 +4,7 @@ Everything produced here is SYNTHETIC and marked «DEMO»: in the file name, on 
 sheet and in the workbook properties. It must never be presented as real employee data, and
 models trained on it get the ``demo`` status only.
 
-Run: ``uv run python -m people_analytics.demo.synthetic [--seed 42] [--out-dir DIR]``
+Run: ``uv run python -m people_analytics.demo.synthetic [--seed 42] [--out-dir DIR] [--long]``
 
 Generative model (simplified, for realistic correlations only — not a scientific model):
 each employee has a general latent attitude ``g`` plus a per-domain component; team offsets
@@ -66,6 +66,28 @@ WAVES: tuple[tuple[str, date], ...] = (
     ("DEMO-2026-W2", date(2026, 6, 15)),
     ("DEMO-2026-W3", date(2026, 9, 14)),
 )
+
+
+
+@dataclass(frozen=True)
+class DemoPlan:
+    """Size and period of the simulated company. The rules of behaviour are always the same."""
+
+    waves: tuple[tuple[str, date], ...] = WAVES
+    observation_end: date = OBSERVATION_END
+    scale: float = 1.0  # size of every team except the small one
+    trend_scale: float = 1.0  # keeps the total change of a team over a longer period realistic
+    id_prefix: str = "DEMO-E"
+    tag: str = ""
+
+
+SHORT_PLAN = DemoPlan()
+# Enough history to train and test models with a horizon of 6 months (stage 8).
+LONG_PLAN = DemoPlan(
+    waves=tuple((f"DEMO-LONG-W{i}", day) for i, day in enumerate((
+        date(2024, 12, 16), date(2025, 3, 17), date(2025, 6, 16), date(2025, 9, 15),
+        date(2025, 12, 15), date(2026, 3, 16), date(2026, 6, 15), date(2026, 9, 14)), start=1)),
+    scale=2.5, trend_scale=2 / 7, id_prefix="DEMO-L", tag="long_")
 
 # Domain → option code of the «stay factors» scale.
 DOMAIN_STAY_OPTION = {
@@ -217,8 +239,10 @@ def _sigmoid(x: float) -> float:
 
 
 class DemoGenerator:
-    def __init__(self, methodology: Methodology, seed: int = 42):
+    def __init__(self, methodology: Methodology, seed: int = 42,
+                 plan: DemoPlan = SHORT_PLAN):
         self.m = methodology
+        self.plan = plan
         self.seed = seed
         self.rng = np.random.default_rng(seed)
         self.teams = {t.name: t for t in TEAMS}
@@ -238,7 +262,7 @@ class DemoGenerator:
     # -- population ------------------------------------------------------------------
 
     def _new_employee(self, team: TeamSpec, hire_date: date, honeymoon: float = 0.0) -> Employee:
-        emp_id = f"DEMO-E{self._next_id:04d}"
+        emp_id = f"{self.plan.id_prefix}{self._next_id:04d}"
         self._next_id += 1
         emp = Employee(
             emp_id=emp_id,
@@ -257,7 +281,7 @@ class DemoGenerator:
         waves_in_team = max(0, wave - emp.team_since_wave)
         return {
             d: 0.55 * emp.g + 0.75 * emp.components[d] + team.offsets.get(d, 0.0)
-            + team.trend.get(d, 0.0) * waves_in_team + emp.drift[d]
+            + team.trend.get(d, 0.0) * self.plan.trend_scale * waves_in_team + emp.drift[d]
             for d in DOMAINS
         }
 
@@ -303,7 +327,7 @@ class DemoGenerator:
         return list(dict.fromkeys(factors))
 
     def _response_row(self, emp: Employee, wave: int) -> dict[str, Any]:
-        survey_id, wave_date = WAVES[wave]
+        survey_id, wave_date = self.plan.waves[wave]
         domains, burnout, intent = self._latents(emp, wave)
         submitted = wave_date + timedelta(days=int(self.rng.integers(0, 11)))
         tenure = round((submitted - emp.hire_date).days / 365.25, 1)
@@ -401,8 +425,8 @@ class DemoGenerator:
 
     def _between_waves(self, wave: int, intents: dict[str, float]) -> list[dict[str, Any]]:
         """Drift, leavers, transfers and hires after ``wave``. Returns termination rows."""
-        start = WAVES[wave][1]
-        end = WAVES[wave + 1][1] if wave + 1 < len(WAVES) else OBSERVATION_END
+        starts = [day for _, day in self.plan.waves] + [self.plan.observation_end]
+        start, end = starts[wave], starts[wave + 1]
         span = (end - start).days
         terminations: list[dict[str, Any]] = []
         for emp in self._active(start):
@@ -421,7 +445,7 @@ class DemoGenerator:
                         "voluntary" if voluntary else "involuntary"],
                     "team": emp.team,
                 })
-        if wave + 1 >= len(WAVES):
+        if wave + 1 >= len(self.plan.waves):
             return terminations
         # A few transfers between (non-small) teams.
         movable = [e for e in self._active(end) if not self.teams[e.team].small]
@@ -442,7 +466,7 @@ class DemoGenerator:
         return terminations
 
     def _plant_contradictions(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        later = [i for i, r in enumerate(rows) if r["survey_id"] != WAVES[0][0]]
+        later = [i for i, r in enumerate(rows) if r["survey_id"] != self.plan.waves[0][0]]
         picks = [int(i) for i in self.rng.choice(later, size=6, replace=False)]
         quit_no = self._option_label("quit_thoughts", 1)
         decided = self._option_label("quit_thoughts", 5)
@@ -514,16 +538,16 @@ class DemoGenerator:
         return events
 
     def generate(self) -> DemoDataset:
-        first_wave = WAVES[0][1]
+        first_wave = self.plan.waves[0][1]
         for team in TEAMS:
-            for _ in range(team.size):
+            for _ in range(team.size if team.small else round(team.size * self.plan.scale)):
                 years = float(self.rng.uniform(0.2, 12.0))
                 self._new_employee(team, first_wave - timedelta(days=int(years * 365.25)))
 
         responses: list[dict[str, Any]] = []
         terminations: list[dict[str, Any]] = []
         first_wave_rows: list[dict[str, Any]] = []
-        for wave, (_, wave_date) in enumerate(WAVES):
+        for wave, (_, wave_date) in enumerate(self.plan.waves):
             intents: dict[str, float] = {}
             for emp in self._active(wave_date):
                 if self.rng.random() < 0.9:  # response rate
@@ -549,10 +573,11 @@ class DemoGenerator:
                        "і не реальні відповіді; не використовувати для висновків.",
             ds.INFO_METHODOLOGY_VERSION: self.m.version,
             ds.INFO_ITEM_SET_HASH: self.m.item_set_hash(),
+            ds.INFO_KNOWN_UNTIL: self.plan.observation_end.isoformat(),
             "generated_at": datetime.now().replace(microsecond=0).isoformat(),
             "generator": "people_analytics.demo.synthetic",
             "seed": self.seed,
-            "waves": ", ".join(f"{sid} ({d.isoformat()})" for sid, d in WAVES),
+            "waves": ", ".join(f"{sid} ({d.isoformat()})" for sid, d in self.plan.waves),
             "employees_total": len(self.employees),
             "teams": ", ".join(f"{t.name}" for t in TEAMS),
             "response_rows": len(responses),
@@ -654,8 +679,11 @@ def build_workbook(methodology: Methodology, dataset: DemoDataset | None = None)
             ds.INFO_DATASET_TYPE: ds.DATASET_TEMPLATE,
             ds.INFO_METHODOLOGY_VERSION: methodology.version,
             ds.INFO_ITEM_SET_HASH: methodology.item_set_hash(),
+            ds.INFO_KNOWN_UNTIL: None,
             "note": "Порожній шаблон. Для реальних даних змініть dataset_type на REAL. "
-                    "Заголовки — коди полів; описи — на аркуші «Довідник» і в коментарях.",
+                    "Заголовки — коди полів; описи — на аркуші «Довідник» і в коментарях. "
+                    "terminations_known_until — дата, до якої на аркуші «Звільнення» є всі "
+                    "звільнення; без неї опитування не йде в модель відтоку.",
         }
     for key, value in info.items():
         info_ws.append((key, value))
@@ -682,8 +710,8 @@ def build_workbook(methodology: Methodology, dataset: DemoDataset | None = None)
     return wb
 
 
-def demo_filename(methodology: Methodology, seed: int) -> str:
-    return f"{DEMO_TAG}_survey_{methodology.version}_seed{seed}.xlsx"
+def demo_filename(methodology: Methodology, seed: int, plan: DemoPlan = SHORT_PLAN) -> str:
+    return f"{DEMO_TAG}_{plan.tag}survey_{methodology.version}_seed{seed}.xlsx"
 
 
 def template_filename(methodology: Methodology) -> str:
@@ -698,11 +726,12 @@ def write_template(out_dir: Path, methodology: Methodology | None = None) -> Pat
     return path
 
 
-def write_demo(out_dir: Path, seed: int = 42, methodology: Methodology | None = None) -> Path:
+def write_demo(out_dir: Path, seed: int = 42, methodology: Methodology | None = None,
+               plan: DemoPlan = SHORT_PLAN) -> Path:
     methodology = methodology or get_methodology()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dataset = DemoGenerator(methodology, seed).generate()
-    path = out_dir / demo_filename(methodology, seed)
+    dataset = DemoGenerator(methodology, seed, plan).generate()
+    path = out_dir / demo_filename(methodology, seed, plan)
     build_workbook(methodology, dataset).save(path)
     return path
 
@@ -715,11 +744,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out-dir", type=Path, default=None,
                         help="Каталог для файлів (за замовчуванням data/imports)")
     parser.add_argument("--template-only", action="store_true", help="Лише порожній шаблон")
+    parser.add_argument("--long", action="store_true",
+                        help="Довга історія (8 хвиль) для навчання моделей")
     args = parser.parse_args(argv)
     out_dir = args.out_dir or get_settings().imports_dir
     print(f"Шаблон: {write_template(out_dir)}")
     if not args.template_only:
-        print(f"DEMO-дані (синтетичні): {write_demo(out_dir, args.seed)}")
+        plan = LONG_PLAN if args.long else SHORT_PLAN
+        print(f"DEMO-дані (синтетичні): {write_demo(out_dir, args.seed, plan=plan)}")
 
 
 if __name__ == "__main__":

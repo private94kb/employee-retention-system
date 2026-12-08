@@ -18,8 +18,8 @@ from people_analytics.ui.context import Query, sees_groups, sees_organization
 
 TOP_TEAMS = 3
 TOP_FACTORS = 5
-ADMIN_TEXT = ("Ваша роль не дає доступу до анкет і аналітики. Розділів для адміністратора в цій "
-              "версії ще немає.")
+ADMIN_TEXT = ("Ваша роль не дає доступу до анкет і аналітики. На вкладці «Моделі» можна "
+              "перевірити готовність даних, навчити модель і переглянути її якість.")
 
 
 class DashboardPage(Page):

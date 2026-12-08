@@ -26,6 +26,7 @@ from people_analytics.ui.employee_tab import EmployeePage
 from people_analytics.ui.factors_tab import FactorsPage
 from people_analytics.ui.import_tab import ImportPage
 from people_analytics.ui.initiatives_tab import ALL_TEAMS, InitiativesPage
+from people_analytics.ui.models_tab import ModelsPage
 from people_analytics.ui.recommendations_tab import RecommendationsPage
 from people_analytics.ui.reports_tab import ReportsPage
 from people_analytics.ui.risks_tab import RiskPage
@@ -45,6 +46,7 @@ class AppLayout:
         self.reports = ReportsPage(ctx)
         self.recommendations = RecommendationsPage(ctx)
         self.initiatives = InitiativesPage(ctx)
+        self.models = ModelsPage(ctx)
         self.risks = (
             RiskPage(ctx, "attrition", "Ризик відтоку", "attrition_intent", c.INTENT_NOTE),
             RiskPage(ctx, "burnout", "Ризик вигорання", "burnout", c.BURNOUT_NOTE))
@@ -52,7 +54,7 @@ class AppLayout:
         self.pages: tuple[Page, ...] = (
             self.dashboard, self.imports, CompanyPage(ctx), TeamPage(ctx), self.employee,
             *self.risks, FactorsPage(ctx), DynamicsPage(ctx), self.recommendations,
-            self.initiatives, self.reports)
+            self.initiatives, self.models, self.reports)
 
     # -- handlers --------------------------------------------------------------------
 
@@ -194,6 +196,7 @@ class AppLayout:
             self._connect_people(tabs, active, selection, quiet)
             self._connect_initiatives(tabs, active, selection, renders[self.initiatives.key],
                                       quiet)
+            self._connect_models(renders[self.models.key], quiet)
             self._connect_import(refresh, renders[self.imports.key], quiet)
             self.reports.button.click(
                 handler(self.reports.generate), [*self.reports.inputs, *selection],
@@ -218,6 +221,18 @@ class AppLayout:
         page.save_button.click(self.ctx.handler(self.save_initiative),
                                [*selection, *page.inputs, *page.fields], page.saved_outputs,
                                **quiet).success(**render)
+
+    def _connect_models(self, render: dict[str, Any], quiet: dict[str, Any]) -> None:
+        page, handler = self.models, self.ctx.handler
+        busy = {**quiet, "show_progress": "full"}
+        page.known_button.click(handler(page.save_known), [page.surveys, page.known], None,
+                                **quiet).success(**render)
+        page.train_button.click(handler(page.train), [page.inputs[0], page.surveys], page.model,
+                                **busy).success(**render)
+        page.activate_button.click(handler(page.activate), page.model, None,
+                                   **quiet).success(**render)
+        page.predict_button.click(handler(page.predict), page.model, None,
+                                  **busy).success(**render)
 
     def _connect_import(self, refresh: dict[str, Any], render: dict[str, Any],
                         quiet: dict[str, Any]) -> None:
