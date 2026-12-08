@@ -75,6 +75,11 @@ class Settings(BaseSettings):
         return self._under_data("gradio_cache")
 
     @property
+    def lock_path(self) -> Path:
+        """Held by the running app, see ``app_lock``."""
+        return self._under_data("app.lock")
+
+    @property
     def database_path(self) -> Path:
         """Analytical database (pseudonymised data only)."""
         return self.database_dir / "people_analytics.db"

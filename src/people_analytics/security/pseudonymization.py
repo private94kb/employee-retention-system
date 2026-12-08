@@ -30,6 +30,10 @@ def mentions_pseudonym(text: str) -> bool:
     return _MENTION.search(text) is not None
 
 
+def hide_pseudonyms(text: str) -> str:
+    return _MENTION.sub("[код приховано]", text)
+
+
 def is_insecure_secret(secret: str) -> bool:
     return not secret or secret == DEFAULT_SECRET or len(secret) < MIN_SECRET_LENGTH
 

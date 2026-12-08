@@ -7,6 +7,7 @@ from typing import Any
 import gradio as gr
 
 from people_analytics.db.base import Role
+from people_analytics.presentation import ROLE_LABELS
 from people_analytics.security.access_control import Principal
 from people_analytics.services.analytics_service import InvalidRequestError, SurveyOptions
 from people_analytics.ui import components as c
@@ -30,10 +31,10 @@ from people_analytics.ui.models_tab import ModelsPage
 from people_analytics.ui.recommendations_tab import RecommendationsPage
 from people_analytics.ui.reports_tab import ReportsPage
 from people_analytics.ui.risks_tab import RiskPage
+from people_analytics.ui.settings_tab import SettingsPage
 from people_analytics.ui.team_tab import TeamPage
 
 TITLE = "People Analytics & Risk Prediction System"
-ROLE_LABELS = {Role.HR: "HR", Role.MANAGER: "менеджер", Role.ADMIN: "адміністратор"}
 CACHE_CLEANUP = (600, 3600)  # every 10 minutes delete cached files older than an hour
 
 
@@ -47,6 +48,7 @@ class AppLayout:
         self.recommendations = RecommendationsPage(ctx)
         self.initiatives = InitiativesPage(ctx)
         self.models = ModelsPage(ctx)
+        self.settings = SettingsPage(ctx)
         self.risks = (
             RiskPage(ctx, "attrition", "Ризик відтоку", "attrition_intent", c.INTENT_NOTE),
             RiskPage(ctx, "burnout", "Ризик вигорання", "burnout", c.BURNOUT_NOTE))
@@ -54,7 +56,7 @@ class AppLayout:
         self.pages: tuple[Page, ...] = (
             self.dashboard, self.imports, CompanyPage(ctx), TeamPage(ctx), self.employee,
             *self.risks, FactorsPage(ctx), DynamicsPage(ctx), self.recommendations,
-            self.initiatives, self.models, self.reports)
+            self.initiatives, self.models, self.reports, self.settings)
 
     # -- handlers --------------------------------------------------------------------
 
@@ -197,6 +199,7 @@ class AppLayout:
             self._connect_initiatives(tabs, active, selection, renders[self.initiatives.key],
                                       quiet)
             self._connect_models(renders[self.models.key], quiet)
+            self._connect_settings(renders[self.settings.key], quiet)
             self._connect_import(refresh, renders[self.imports.key], quiet)
             self.reports.button.click(
                 handler(self.reports.generate), [*self.reports.inputs, *selection],
@@ -233,6 +236,18 @@ class AppLayout:
                                    **quiet).success(**render)
         page.predict_button.click(handler(page.predict), page.model, None,
                                   **busy).success(**render)
+
+    def _connect_settings(self, render: dict[str, Any], quiet: dict[str, Any]) -> None:
+        page, handler = self.settings, self.ctx.handler
+        page.role.input(lambda role: gr.update(visible=role == Role.MANAGER), page.role,
+                        page.teams, **quiet)
+        page.save_button.click(handler(page.save), [page.selected, *page.fields], page.selected,
+                               **quiet).success(**render)
+        page.backup_button.click(handler(page.create_backup), None,
+                                 [page.backups, page.backup_button],
+                                 **{**quiet, "show_progress": "full"})
+        gr.on([page.journal_tab.select, *(x.input for x in page.journal_inputs)],
+              handler(page.show_journal), page.journal_inputs, page.journal, **quiet)
 
     def _connect_import(self, refresh: dict[str, Any], render: dict[str, Any],
                         quiet: dict[str, Any]) -> None:

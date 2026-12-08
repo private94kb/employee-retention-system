@@ -10,9 +10,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from people_analytics.db.base import InitiativeStatus, MetricStatus, ModelStatus
+from people_analytics.db.base import InitiativeStatus, MetricStatus, ModelStatus, Role
 from people_analytics.ml.config import ModelKind
 from people_analytics.ml.predict import Reliability
+from people_analytics.security.audit import AuditAction
 from people_analytics.services.aggregation import FactorStat, GroupReport, SurveyInfo
 from people_analytics.services.analytics_service import EmployeeIndex, EmployeePeriod, GroupFilters
 from people_analytics.services.conclusion_service import RelatedFactor, State, TextAgreement
@@ -77,6 +78,19 @@ INITIATIVE_STATUS_LABELS = {
     InitiativeStatus.PLANNED: "заплановано", InitiativeStatus.IN_PROGRESS: "у роботі",
     InitiativeStatus.COMPLETED: "завершено", InitiativeStatus.CANCELLED: "скасовано"}
 
+ROLE_LABELS = {Role.HR: "HR", Role.MANAGER: "менеджер", Role.ADMIN: "адміністратор"}
+AUDIT_ACTION_LABELS = {
+    AuditAction.LOGIN_SUCCESS: "Вхід", AuditAction.LOGIN_FAILED: "Невдалий вхід",
+    AuditAction.ACCESS_DENIED: "Відмова в доступі", AuditAction.IMPORT: "Імпорт",
+    AuditAction.EXPORT: "Експорт", AuditAction.REPORT: "PDF-звіт",
+    AuditAction.INITIATIVE: "HR-ініціатива", AuditAction.SETTINGS_CHANGE: "Зміна налаштувань",
+    AuditAction.USER_CREATE: "Новий користувач", AuditAction.USER_UPDATE: "Зміна користувача",
+    AuditAction.PERMISSION_CHANGE: "Зміна прав", AuditAction.MODEL_TRAIN: "Навчання моделі",
+    AuditAction.MODEL_STATUS_CHANGE: "Зміна статусу моделі",
+    AuditAction.MODEL_PREDICT: "Розрахунок прогнозів",
+    AuditAction.IDENTITY_ACCESS: "Доступ до відповідності осіб",
+    AuditAction.BACKUP: "Резервна копія",
+}
 MODEL_KIND_LABELS = {ModelKind.ATTRITION: "Відтік", ModelKind.BURNOUT: "Вигорання"}
 MODEL_STATUS_LABELS = {
     ModelStatus.DRAFT: "чернетка", ModelStatus.DEMO: "демонстраційна",

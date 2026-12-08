@@ -28,7 +28,6 @@ SENSITIVE_KEY_PARTS = (
 class AuditAction(enum.StrEnum):
     LOGIN_SUCCESS = "login_success"
     LOGIN_FAILED = "login_failed"
-    LOGOUT = "logout"
     ACCESS_DENIED = "access_denied"
     IMPORT = "import"
     EXPORT = "export"
