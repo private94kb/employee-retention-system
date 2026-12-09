@@ -56,6 +56,17 @@ class ScaleOption:
     score: float | None = None
     value: int | None = None
     factor: str | None = None
+    aliases: tuple[str, ...] = ()  # other wordings of the label accepted on import
+
+    def matches(self, wanted: str) -> bool:
+        """Whether a normalized answer (see ``normalize_label``) names this option."""
+        return wanted in {normalize_label(t) for t in (self.label, self.code, *self.aliases)}
+
+    def signature(self) -> list[Any]:
+        # Aliases are added only when present, so fingerprints of versions without them
+        # (stored in the database) stay the same.
+        base: list[Any] = [self.code, self.label, self.score, self.value, self.factor]
+        return [*base, list(self.aliases)] if self.aliases else base
 
 
 @dataclass(frozen=True)
@@ -90,7 +101,7 @@ class Scale:
             "min": self.min,
             "max": self.max,
             "labels": {str(k): v for k, v in sorted(self.labels.items())},
-            "options": [[o.code, o.label, o.score, o.value, o.factor] for o in self.options],
+            "options": [o.signature() for o in self.options],
             "max_choices": self.max_choices,
         }
 
@@ -345,7 +356,7 @@ class Methodology:
         elif isinstance(raw, str):
             wanted = normalize_label(raw)
             for opt in options:
-                if wanted in (normalize_label(opt.label), normalize_label(opt.code)):
+                if opt.matches(wanted):
                     return opt
         allowed = "; ".join(o.label for o in options)
         raise EncodingError(question.id, raw, f"Допустимі варіанти: {allowed}.")
@@ -522,6 +533,11 @@ class _Parser:
                 score = opt.get("score")
                 if score is not None and not 0 <= score <= 100:
                     self.err(f"Шкала {scale_id}: score варіанта {code} поза межами 0–100")
+                aliases = opt.get("aliases") or []
+                if not isinstance(aliases, list) or not all(
+                        isinstance(a, str) and a.strip() for a in aliases):
+                    self.err(f"Шкала {scale_id}: aliases варіанта {code} має бути списком рядків")
+                    aliases = []
                 options.append(
                     ScaleOption(
                         code=code,
@@ -529,8 +545,16 @@ class _Parser:
                         score=None if score is None else float(score),
                         value=opt.get("value"),
                         factor=opt.get("factor"),
+                        aliases=tuple(aliases),
                     )
                 )
+            names: dict[str, str] = {}
+            for option in options:
+                for text in {normalize_label(t)
+                             for t in (option.label, option.code, *option.aliases)}:
+                    other = names.setdefault(text, option.code)
+                    if other != option.code:
+                        self.err(f"Шкала {scale_id}: «{text}» означає і {other}, і {option.code}")
             smin, smax = spec.get("min"), spec.get("max")
             if stype == "numeric" and not (
                 isinstance(smin, int) and isinstance(smax, int) and smin < smax

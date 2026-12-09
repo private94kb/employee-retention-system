@@ -114,7 +114,7 @@ def test_small_groups_give_a_message_not_numbers(world):
 
 def test_incomparable_methodology(world):
     rules = yaml.safe_load(YAML_TEXT)
-    rules["version"] = "v3"
+    rules["version"] = "v99"
     rules["indices"]["workload"]["items"] = rules["indices"]["workload"]["items"][:-1]
     world.version = MethodologyRepository(world.session).register(
         parse_methodology(rules), yaml.safe_dump(rules, allow_unicode=True))

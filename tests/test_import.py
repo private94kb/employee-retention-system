@@ -489,7 +489,7 @@ def test_old_file_is_imported_by_its_own_methodology(service, hr, db, upload, me
     run(service, hr, upload(make_book(v1, [make_row(v1, "DEMO-3")]), "c.xlsx"))
     with db.session_factory() as s:
         versions = {x.code: x.methodology_version.version for x in s.scalars(select(Survey))}
-        assert versions == {"S1": "v1", "S2": "v2"}
+        assert versions == {"S1": "v1", "S2": "v3"}
         assert s.scalar(select(func.count(Submission.id))) == 3
         snapshot = s.scalars(select(MethodologyVersion).where(
             MethodologyVersion.version == "v1")).one().yaml_snapshot

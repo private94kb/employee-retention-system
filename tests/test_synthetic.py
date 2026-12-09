@@ -63,7 +63,7 @@ def test_demo_marking(demo_path, demo_wb):
     info = {r["key"]: r["value"] for r in sheet_rows(demo_wb[ds.SHEET_INFO])}
     assert info[ds.INFO_DATASET_TYPE] == ds.DATASET_DEMO
     assert "DEMO" in info["warning"]
-    assert info[ds.INFO_METHODOLOGY_VERSION] == "v2"
+    assert info[ds.INFO_METHODOLOGY_VERSION] == "v3"
     assert "DEMO" in demo_wb.properties.title
     assert "DEMO" in demo_wb.properties.keywords
     custom = {p.name: p.value for p in demo_wb.custom_doc_props}
@@ -189,7 +189,7 @@ def test_long_and_short_demo_do_not_overlap(m, dataset, long_dataset):
 
 def test_long_demo_file_name(tmp_path, m, monkeypatch):
     monkeypatch.setattr(synthetic, "build_workbook", lambda *_: Workbook())
-    assert write_demo(tmp_path, 42, m, LONG_PLAN).name == "DEMO_long_survey_v2_seed42.xlsx"
+    assert write_demo(tmp_path, 42, m, LONG_PLAN).name == "DEMO_long_survey_v3_seed42.xlsx"
 
 
 def test_template_has_a_place_for_the_date(tmp_path, m):

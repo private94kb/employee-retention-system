@@ -54,7 +54,7 @@ def test_v1_loads_with_all_question_ids(m):
 
 def test_v2_only_adds_a_question_and_keeps_every_index_comparable(m):
     v2 = load_methodology(get_settings().methodology_file("v2"))
-    assert get_settings().methodology_version == v2.version == "v2"
+    assert v2.version == "v2"
     assert set(v2.questions) - set(m.questions) == {"OPEN_8"}
     assert not v2.question("OPEN_8").is_scored
     assert list(v2.indices) == list(m.indices)
@@ -62,6 +62,45 @@ def test_v2_only_adds_a_question_and_keeps_every_index_comparable(m):
     assert v2.item_set_hash() != m.item_set_hash()
     assert (v2.risk_levels, v2.problem_threshold, v2.index_factor_map, v2.dynamics) == (
         m.risk_levels, m.problem_threshold, m.index_factor_map, m.dynamics)
+
+
+def test_v3_only_extends_stay_factors(m):
+    v2 = load_methodology(get_settings().methodology_file("v2"))
+    v3 = load_methodology(get_settings().methodology_file("v3"))
+    assert get_settings().methodology_version == v3.version == "v3"
+    assert set(v3.questions) == set(v2.questions)
+    assert all(v3.item_set_hash(code) == v2.item_set_hash(code) for code in v2.indices)
+    assert v3.item_set_hash() != v2.item_set_hash()
+    changed = {q for q in v2.questions
+               if v2.question(q).signature() != v3.question(q).signature()}
+    assert changed == {"B7_Q4", "B7_Q5"}
+    assert v3.encode_choices("B7_Q4", "Краща взаємодія з керівником; перегляд компенсації ") == (
+        "manager", "compensation")
+    assert v3.encode_choices("B7_Q4", "Краща взаємодія з менеджером") == ("manager",)
+    assert v3.encode_choices("B7_Q4", "Усе перелічене") == ("all",)
+    assert v3.choice_factors("B7_Q4", ("all", "team")) == ("team",)
+    assert v3.encode_choices("B7_Q5", "Усе перелічене") == ("all",)
+    with pytest.raises(EncodingError):
+        v2.encode_choices("B7_Q4", "Краща взаємодія з керівником")
+
+
+def test_aliases_do_not_change_fingerprints_of_versions_without_them(m, raw):
+    # Hashes of v1 and v2 are stored in the database and must stay the same.
+    assert all(not o.aliases for s in m.scales.values() for o in s.options)
+    assert m.scales["stay_factors"].signature()["options"][0] == [
+        "workload", "Зміна навантаження", None, None, "workload"]
+
+
+@pytest.mark.parametrize("aliases, error", [
+    ("Краща взаємодія з керівником", "списком рядків"),
+    (["  "], "списком рядків"),
+    (["Перегляд компенсації"], "означає і"),
+])
+def test_invalid_aliases(raw, aliases, error):
+    def change(data):
+        data["scales"]["stay_factors"]["options"][3]["aliases"] = aliases
+    with pytest.raises(MethodologyError, match=error):
+        parse_methodology(mutated(raw, change))
 
 
 def test_v1_scales_metadata_and_factors(m):
