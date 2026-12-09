@@ -78,6 +78,9 @@ table.pa-table .num{text-align:right;white-space:nowrap;font-variant-numeric:tab
 .pa-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .pa h3{margin:16px 0 4px}.pa h4{margin:12px 0 4px}
 footer{display:none!important}
+/* Gradio measures the tabs in an invisible copy. Keyboard focus in it would scroll the copy, and
+   tabs would disappear from the «…» menu. */
+.tab-container.visually-hidden{visibility:hidden}
 """
 
 

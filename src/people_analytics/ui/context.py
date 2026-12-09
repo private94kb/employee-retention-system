@@ -25,6 +25,7 @@ from people_analytics.security.access_control import (
     SuppressedResult,
 )
 from people_analytics.security.auth import load_principal
+from people_analytics.services.admin_service import AdminService
 from people_analytics.services.aggregation import GroupReport, SurveyInfo
 from people_analytics.services.analytics_service import (
     AnalyticsService,
@@ -33,6 +34,7 @@ from people_analytics.services.analytics_service import (
     NotFoundError,
     PeriodResult,
 )
+from people_analytics.services.backup_service import BackupService
 from people_analytics.services.import_service import ImportService
 from people_analytics.services.initiative_service import InitiativeService
 from people_analytics.services.model_service import ModelService
@@ -66,6 +68,8 @@ class AppContext:
         self.initiatives = InitiativeService(self.analytics)
         self.models = ModelService(self.analytics)
         self.reports = ReportingService(self.analytics, self.initiatives)
+        self.admin = AdminService(self.analytics)
+        self.backups = BackupService(self.analytics)
 
     # -- current user ----------------------------------------------------------------
 

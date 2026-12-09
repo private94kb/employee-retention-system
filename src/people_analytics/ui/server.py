@@ -13,6 +13,7 @@ import gradio as gr
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from people_analytics.app_lock import DataInUseError, data_lock
 from people_analytics.db.repositories import UserRepository
 from people_analytics.db.session import Database, init_database
 from people_analytics.security.auth import make_gradio_auth
@@ -125,12 +126,20 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     settings = get_settings()
     configure_log(settings)
+    try:
+        with data_lock(settings):  # before the cache of a running app is emptied
+            _serve(settings, args.port, args.open)
+    except DataInUseError as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def _serve(settings: Settings, port: int, open_browser: bool) -> None:
     demo, db = create_app(settings)
     try:
         with db.session_factory() as session:
             if not UserRepository(session).list_all():
                 print("Користувачів ще немає. Створіть їх: "
                       "uv run python -m people_analytics.db.seed")
-        demo.launch(server_port=args.port, inbrowser=args.open, **launch_options(settings, db))
+        demo.launch(server_port=port, inbrowser=open_browser, **launch_options(settings, db))
     finally:
         db.dispose()

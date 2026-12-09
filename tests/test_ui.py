@@ -10,11 +10,14 @@ from types import SimpleNamespace
 import gradio as gr
 import plotly.graph_objects as go
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from pypdf import PdfReader
 from sqlalchemy import func, select
 from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
+from people_analytics.app_lock import data_lock
 from people_analytics.db.base import Role
 from people_analytics.db.models import (
     AuditLog,
@@ -30,11 +33,12 @@ from people_analytics.db.models import (
 from people_analytics.db.seed import seed_demo
 from people_analytics.db.session import session_scope
 from people_analytics.demo.synthetic import DemoGenerator, build_workbook
-from people_analytics.presentation import CONCLUSION_NOTE, INITIATIVE_NOTE
+from people_analytics.presentation import AUDIT_ACTION_LABELS, CONCLUSION_NOTE, INITIATIVE_NOTE
 from people_analytics.security.access_control import PermissionDenied, Principal, SuppressedResult
+from people_analytics.security.audit import AuditAction
 from people_analytics.security.auth import make_gradio_auth
 from people_analytics.services.aggregation import LevelShare, SurveyInfo
-from people_analytics.services.analytics_service import PeriodResult
+from people_analytics.services.analytics_service import InvalidRequestError, PeriodResult
 from people_analytics.services.dynamics_service import Change, Reason, Trend
 from people_analytics.services.reporting_service import ReportUnavailableError
 from people_analytics.settings import Settings
@@ -141,7 +145,7 @@ def test_tabs_by_role(app):
     assert visible_tabs(app, app.manager) == [
         "dashboard", "team", "attrition", "burnout", "factors", "dynamics", "recommendations",
         "initiatives", "reports"]
-    assert visible_tabs(app, app.admin) == ["dashboard", "models"]
+    assert visible_tabs(app, app.admin) == ["dashboard", "models", "settings"]
 
 
 def test_every_page_fills_all_outputs_for_hr(app):
@@ -153,6 +157,8 @@ def test_every_page_fills_all_outputs_for_hr(app):
               "models": ["attrition", "demo", [], None],
               "reports": ["team", marketing, "manager", None]}
     for p in app.layout.pages:
+        if p.key == "settings":  # not for HR
+            continue
         result = render(app, app.hr, p.key, *inputs.get(p.key, []))
         assert len(result) == len(p.outputs), p.key
         if p.key != "import":
@@ -756,3 +762,79 @@ def test_training_and_forecast_in_the_profile(app):
     for text in ("Демонстраційна модель на синтетичних даних", "Внесок у прогноз, а не причина",
                  "індекс вигорання в наступному опитуванні", "burnout-"):
         assert text in profile
+
+
+# --------------------------------------------------------------------------- stage 9: settings
+
+
+def settings_page(app, principal, user=0):
+    result = render(app, principal, "settings", user)
+    names = ("users", "selected", "username", "role", "password", "teams", "active", "backups",
+             "backup_button", "action", "journal_user", "failed", "number", "journal", "parameters")
+    return SimpleNamespace(**dict(zip(names, result, strict=True)))
+
+
+def test_settings_page(app):
+    shown = settings_page(app, app.admin)
+    assert len(app.layout.settings.outputs) == 15
+    assert "manager_demo" in shown.users and "Юридичний відділ" in shown.users
+    assert shown.username["interactive"] and shown.password["value"] == ""
+    assert "Імпорт" in shown.journal and "0–33" in shown.parameters
+    assert "PA_BACKUP_KEY" in shown.backups and not shown.backup_button["interactive"]
+    assert not PSEUDONYM.search(dump(list(vars(shown).values())))
+    for principal in (app.hr, app.manager):
+        with pytest.raises(PermissionDenied):
+            settings_page(app, principal)
+
+
+def test_user_is_created_and_changed_through_the_form(app):
+    form, sales = app.layout.settings, team_id(app, "Продажі")
+    created = form.save(app.admin, 0, " new.manager ", "manager", PASSWORD, [sales], True)["value"]
+    login = make_gradio_auth(app.db.session_factory)
+    assert login("new.manager", PASSWORD)
+    principal = app.ctx.principal(request("new.manager"))
+    assert "Продажі" in dump(render(app, principal, "team", sales))
+    with pytest.raises(PermissionDenied):
+        render(app, principal, "team", team_id(app, "Маркетинг"))
+
+    shown = settings_page(app, app.admin, created)
+    assert not shown.username["interactive"] and shown.teams["value"] == [sales]
+    assert PASSWORD not in dump(list(vars(shown).values()))
+    # The hidden field with teams keeps its value when the role changes.
+    form.save(app.admin, created, "new.manager", "admin", "", [sales], True)
+    assert app.ctx.principal(request("new.manager")).team_ids == frozenset()
+    form.save(app.admin, created, "new.manager", "admin", "", None, False)
+    assert not login("new.manager", PASSWORD)
+    with pytest.raises(PermissionDenied):
+        app.ctx.principal(request("new.manager"))
+    with pytest.raises(InvalidRequestError, match="роль"):
+        form.save(app.admin, 0, "someone", None, PASSWORD, [], True)
+
+
+def test_backup_button_and_journal_filter(app, monkeypatch):
+    monkeypatch.setattr(app.settings, "backup_key", SecretStr(Fernet.generate_key().decode()))
+    html, button = app.layout.settings.create_backup(app.admin)
+    assert ".pabackup" in html and button["interactive"]
+    journal = app.layout.settings.show_journal(app.admin, "backup", ANY, False, None)
+    assert ".pabackup" in journal and "Записів: 1." in journal
+    assert "Таких записів немає" in app.layout.settings.show_journal(
+        app.admin, "backup", "hr_demo", True, 1)
+
+
+def test_every_journal_action_has_a_label():
+    assert set(AUDIT_ACTION_LABELS) == set(AuditAction)
+
+
+def test_second_app_with_the_same_data_does_not_start(tmp_path, monkeypatch):
+    settings = Settings(_env_file=None, data_dir=tmp_path)
+    monkeypatch.setattr(server, "get_settings", lambda: settings)
+    monkeypatch.setattr(server, "configure_log", lambda _: None)
+    settings.upload_cache_dir.mkdir()
+    (settings.upload_cache_dir / "in_use.xlsx").write_bytes(b"x")
+    with data_lock(settings), pytest.raises(SystemExit, match="уже запущено"):
+        server.main([])
+    assert (settings.upload_cache_dir / "in_use.xlsx").exists()
+
+
+def test_invisible_copy_of_the_tabs_takes_no_focus(app):
+    assert ".tab-container.visually-hidden{visibility:hidden}" in app.demo.css
