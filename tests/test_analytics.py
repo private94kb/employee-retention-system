@@ -265,7 +265,7 @@ def test_small_previous_period_is_not_disclosed(world):
 def test_changed_methodology_blocks_only_affected_indices(world):
     world.group("S1", "A", names(6))
     data = yaml.safe_load(YAML_TEXT)
-    data["version"] = "v3"
+    data["version"] = "v99"
     data["indices"]["task"]["items"] = ["B2_Q1", "B2_Q2", "B2_Q3"]
     text = yaml.safe_dump(data, allow_unicode=True)
     world.session.flush()
@@ -470,10 +470,12 @@ def test_hidden_share_does_not_come_back_through_the_change(world):
 
 def test_new_open_question_does_not_break_the_dynamics_of_factors(world):
     old = get_settings().methodology_file("v1")
-    current, world.version = world.version, MethodologyRepository(world.session).register(
+    world.version = MethodologyRepository(world.session).register(
         load_methodology(old), old.read_text(encoding="utf-8"))
     world.group("S1", "A", names(10), choices=["team"])
-    world.version = current
+    v2 = get_settings().methodology_file("v2")
+    world.version = MethodologyRepository(world.session).register(
+        load_methodology(v2), v2.read_text(encoding="utf-8"))
     world.group("S2", "A", names(4), choices=["team"])
     world.group("S2", "A", names(6, start=4))
     world.text("S2", "a5", OPEN_8="Колеги не допомагають. Немає визнання.")

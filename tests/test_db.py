@@ -242,7 +242,7 @@ def test_enum_values_validated(session):
 
 def test_methodology_registered_with_hashes(methodology_version, settings):
     methodology = load_methodology(settings.methodology_path)
-    assert methodology_version.version == "v2"
+    assert methodology_version.version == "v3"
     assert methodology_version.item_set_hash == methodology.item_set_hash()
     assert set(methodology_version.index_hashes) == set(methodology.indices)
     assert "questions:" in methodology_version.yaml_snapshot

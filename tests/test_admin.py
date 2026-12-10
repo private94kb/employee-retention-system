@@ -202,4 +202,4 @@ def test_parameters_show_no_secrets(world, settings):
 
     settings.pseudonym_secret = SecretStr("s" * 40)
     text = repr(world.service.parameters(world.admin))
-    assert "s" * 40 not in text and "v2" in text and "0–33" in text
+    assert "s" * 40 not in text and "v3" in text and "0–33" in text

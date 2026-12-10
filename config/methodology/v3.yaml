@@ -1,0 +1,365 @@
+# Методика розрахунку показників, версія v3.
+#
+# Відмінності від v2 (шкала stay_factors, питання B7_Q4 і B7_Q5):
+#   - варіант manager приймає й формулювання «Краща взаємодія з керівником» (aliases);
+#   - новий варіант all («Усе перелічене») без фактора.
+# Питання, шкали, ваги й формули індексів ті самі, тому індекси v1, v2 і v3 можна порівнювати.
+#
+# Усі правила кодування, формули, ваги та пороги зберігаються тут, а не в коді (ТЗ §6.3, §7.3).
+# Будь-яка зміна питань, шкал, ваг або порогів = НОВА версія методики (v4.yaml), а не правка v3:
+# результати зберігають версію, за якою їх розраховано, і не перераховуються непомітно.
+#
+# Параметри з позначкою `preliminary: true` або перелічені в `assumptions` — попередні
+# технічні припущення, а не валідовані наукові нормативи. Їх треба обґрунтувати в методології
+# або підтвердити до використання результатів у висновках.
+
+version: v3
+title: "Методика People Analytics, версія 3"
+status: preliminary
+description: >
+  Авторська методика для прототипу. Блок вигорання (блок 6) — авторський, а не валідована
+  психометрична шкала (ТЗ §5.7). Система не встановлює медичних чи психологічних діагнозів.
+
+# A1–A11 підтверджено користувачем 2026-12-06, A12–A13 — 2026-12-07, A14–A15 — 2026-12-09.
+# «Підтверджено» означає погодження для прототипу, а не наукову валідацію.
+assumptions:
+  - id: A1
+    text: "min_valid_ratio = 0.66 (≈ 2/3 валідних відповідей). Значення 0.67 вимагало б 3 з 3 для індексів із трьох пунктів. Підтверджено користувачем 2026-12-06."
+  - id: A2
+    text: "Рівні ваги залученості: 6 доменів по ≈ 1/6 (task, workload, manager, team, compensation, development)."
+  - id: A3
+    text: "Ваги індикатора наміру звільнитися: B7_Q1 = 0.4, B7_Q2 (зворотне кодування) = 0.3, B7_Q3 = 0.3."
+  - id: A4
+    text: "problem_threshold = 50: домен зі значенням нижче 50 вважається проблемною сферою."
+  - id: A5
+    text: "Порівняння динаміки блокується, якщо склад респондентів змінився більш ніж на 50 %: 1 − спільні / більша з двох хвиль."
+  - id: A6
+    text: "B2_Q6 («перспективи розвитку») віднесено до домену development, а не task."
+  - id: A7
+    text: "Recovery = B3_Q5 + B3_Q6; Workload = B3_Q1…B3_Q4."
+  - id: A8
+    text: "Межі рівнів ризику 0–33 / 34–66 / 67–100 — технічні, не наукові нормативи (ТЗ §7.6)."
+  - id: A9
+    text: "Engagement розраховується, якщо є щонайменше 4 з 6 доменів; ваги перенормовуються, статус — unreliable."
+  - id: A10
+    text: "B7_Q5 використовує той самий перелік варіантів, що й B7_Q4, але з одним вибором."
+  - id: A11
+    text: "Варіанти рівня посади (Junior / Middle / Senior / Lead / Manager) — попередній довідник."
+  - id: A12
+    text: "Охоплення = респонденти / відомий системі штат: усі, хто відповідав у цьому або раніших опитуваннях, мінус зафіксовані звільнення. Для першої хвилі не розраховується. Підтверджено користувачем 2026-12-07."
+  - id: A13
+    text: "OPEN_8 («Опишіть, як ви зараз почуваєтеся на роботі…») не впливає на індекси й рівні ризику. Підтверджено користувачем 2026-12-07."
+  - id: A14
+    text: "Варіант «Краща взаємодія з керівником» — синонім «Краща взаємодія з менеджером» (так варіант названо в реальній анкеті). Підтверджено користувачем 2026-12-09."
+  - id: A15
+    text: "Варіант «Усе перелічене» зберігається як відповідь (код all), але не відноситься до жодного фактора. Підтверджено користувачем 2026-12-09."
+
+# ---------------------------------------------------------------------------
+# Шкали відповідей
+#   numeric:       ціле число в [min, max]; score = (X − min) / (max − min) × 100;
+#                  зворотне кодування: X' = min + max − X (для 1–5: 6 − X).
+#   single_choice: один варіант; score береться з варіанта; зворотне кодування: 100 − score.
+#   multi_choice:  до max_choices варіантів; без score, кожен варіант може вказувати на фактор.
+#   text:          вільний текст, без score.
+# Варіант можна записати в Excel кодом (`code`), підписом (`label`) або порядковим числом (`value`).
+# ---------------------------------------------------------------------------
+scales:
+  likert5:
+    type: numeric
+    title: "Шкала згоди 1–5"
+    min: 1
+    max: 5
+    labels:
+      1: "Повністю не погоджуюся"
+      2: "Скоріше не погоджуюся"
+      3: "Нейтрально"
+      4: "Скоріше погоджуюся"
+      5: "Повністю погоджуюся"
+
+  frequency5:
+    type: single_choice
+    title: "Частотна шкала"
+    options:
+      - {code: never, value: 1, label: "Ніколи", score: 0}
+      - {code: rarely, value: 2, label: "Рідко", score: 25}
+      - {code: sometimes, value: 3, label: "Іноді", score: 50}
+      - {code: often, value: 4, label: "Часто", score: 75}
+      - {code: almost_always, value: 5, label: "Майже завжди", score: 100}
+
+  quit_thoughts:
+    type: single_choice
+    title: "Думки про звільнення"
+    options:
+      - {code: "no", value: 1, label: "Ні, взагалі не замислювався(-лася)", score: 0}
+      - {code: few_times, value: 2, label: "Так, декілька разів", score: 25}
+      - {code: often, value: 3, label: "Так, досить часто", score: 50}
+      - {code: seriously, value: 4, label: "Так, серйозно розглядав(-ла) таку можливість", score: 75}
+      - {code: decided, value: 5, label: "Уже прийняв(-ла) рішення звільнитися", score: 100}
+
+  job_search:
+    type: single_choice
+    title: "Пошук іншої роботи"
+    options:
+      - {code: "no", value: 1, label: "Ні", score: 0}
+      - {code: browsing, value: 2, label: "Іноді переглядаю вакансії", score: 25}
+      - {code: active, value: 3, label: "Активно розглядаю пропозиції", score: 50}
+      - {code: interviewing, value: 4, label: "Уже проходжу співбесіди", score: 75}
+      - {code: has_offer, value: 5, label: "Маю пропозицію від іншого роботодавця", score: 100}
+
+  yes_no:
+    type: single_choice
+    title: "Так / Ні"
+    options:
+      - {code: "yes", label: "Так"}
+      - {code: "no", label: "Ні"}
+
+  yes_no_decline:
+    type: single_choice
+    title: "Так / Ні / Не хочу відповідати"
+    options:
+      - {code: "yes", label: "Так"}
+      - {code: "no", label: "Ні"}
+      - {code: decline, label: "Не хочу відповідати"}
+
+  stay_factors:
+    type: multi_choice
+    title: "Фактори рішення залишитися"
+    max_choices: 3
+    options:
+      - {code: workload, label: "Зміна навантаження", factor: workload}
+      - {code: compensation, label: "Перегляд компенсації", factor: compensation}
+      - {code: role, label: "Зміна ролі або завдань", factor: uninteresting_tasks}
+      - {code: manager, label: "Краща взаємодія з менеджером", factor: manager,
+         aliases: ["Краща взаємодія з керівником"]}
+      - {code: team, label: "Покращення атмосфери в команді", factor: team}
+      - {code: development, label: "Можливості розвитку", factor: no_development}
+      - {code: other, label: "Інше", factor: other}
+      - {code: all, label: "Усе перелічене"}  # без фактора (A15)
+
+  job_level:
+    type: single_choice
+    title: "Рівень посади"
+    preliminary: true
+    options:
+      - {code: junior, label: "Junior"}
+      - {code: middle, label: "Middle"}
+      - {code: senior, label: "Senior"}
+      - {code: lead, label: "Lead"}
+      - {code: manager, label: "Manager"}
+
+  text:
+    type: text
+    title: "Вільний текст"
+
+# ---------------------------------------------------------------------------
+# Блок 1. Метадані (ТЗ §5.2). required: required | desirable | optional
+# ---------------------------------------------------------------------------
+metadata:
+  - {id: employee_id, title: "Псевдонімізований ID працівника", type: text, required: required}
+  - {id: team, title: "Команда / відділ", type: text, required: required}
+  - {id: position, title: "Посада", type: text, required: desirable}
+  - {id: job_level, title: "Рівень посади", type: category, scale: job_level, required: optional}
+  - {id: tenure_years, title: "Стаж роботи, років", type: number, min: 0, max: 60, required: desirable}
+  - {id: survey_date, title: "Дата опитування", type: date, required: required}
+  - {id: survey_id, title: "ID опитування", type: text, required: required}
+  - {id: role_changed_3m, title: "Зміна ролі за останні 3 місяці", type: category, scale: yes_no, required: desirable}
+  - {id: comp_changed_6_12m, title: "Зміна компенсації за останні 6–12 місяців", type: category, scale: yes_no_decline, required: optional}
+
+# ---------------------------------------------------------------------------
+# Питання блоків 2–7 і відкриті питання (ТЗ §5.3–5.9). ID стабільні між версіями.
+# ---------------------------------------------------------------------------
+blocks:
+  B2: "Задоволеність роботою та залученість"
+  B3: "Навантаження та робочий баланс"
+  B4: "Взаємодія з менеджером і командою"
+  B5: "Компенсація та розвиток"
+  B6: "Емоційний стан та вигорання"
+  B7: "Ризик звільнення та намір залишитися"
+  OPEN: "Відкриті питання"
+
+questions:
+  # Блок 2
+  - {id: B2_Q1, block: B2, scale: likert5, text: "Мені цікаві завдання, над якими я працюю."}
+  - {id: B2_Q2, block: B2, scale: likert5, text: "Я розумію, як моя робота впливає на результат команди та компанії."}
+  - {id: B2_Q3, block: B2, scale: likert5, text: "Я відчуваю, що мої навички та досвід використовуються належним чином."}
+  - {id: B2_Q4, block: B2, scale: likert5, text: "Я задоволений(-а) своїм поточним рівнем відповідальності."}
+  - {id: B2_Q5, block: B2, scale: likert5, text: "Я відчуваю мотивацію виконувати свою роботу."}
+  - {id: B2_Q6, block: B2, scale: likert5, text: "Я бачу перспективи професійного розвитку в компанії."}
+  # Блок 3
+  - {id: B3_Q1, block: B3, scale: likert5, text: "Обсяг моїх робочих завдань є комфортним."}
+  - {id: B3_Q2, block: B3, scale: likert5, text: "Я встигаю виконувати роботу в межах робочого часу."}
+  - {id: B3_Q3, block: B3, scale: likert5, text: "У мене достатньо ресурсів для виконання поставлених завдань."}
+  - {id: B3_Q4, block: B3, scale: likert5, text: "Я можу впливати на пріоритетність своїх завдань."}
+  - {id: B3_Q5, block: B3, scale: likert5, text: "Після завершення робочого дня мені вдається повноцінно відпочивати."}
+  - {id: B3_Q6, block: B3, scale: likert5, text: "За останні три місяці я мав(-ла) достатньо можливостей для відпочинку та відновлення."}
+  # Блок 4
+  - {id: B4_Q1, block: B4, scale: likert5, text: "Я отримую достатньо зворотного зв'язку від свого менеджера."}
+  - {id: B4_Q2, block: B4, scale: likert5, text: "Я розумію очікування менеджера щодо моєї роботи."}
+  - {id: B4_Q3, block: B4, scale: likert5, text: "Я можу відкрито обговорювати проблеми зі своїм менеджером."}
+  - {id: B4_Q4, block: B4, scale: likert5, text: "Я відчуваю підтримку менеджера у складних робочих ситуаціях."}
+  - {id: B4_Q5, block: B4, scale: likert5, text: "У команді панує комфортна атмосфера."}
+  - {id: B4_Q6, block: B4, scale: likert5, text: "Я можу розраховувати на допомогу колег."}
+  - {id: B4_Q7, block: B4, scale: likert5, text: "У команді ефективно вирішуються робочі непорозуміння."}
+  # Блок 5
+  - {id: B5_Q1, block: B5, scale: likert5, text: "Я вважаю свою компенсацію справедливою відповідно до моєї ролі та внеску."}
+  - {id: B5_Q2, block: B5, scale: likert5, text: "Я розумію принципи перегляду компенсації в компанії."}
+  - {id: B5_Q3, block: B5, scale: likert5, text: "Я задоволений(-а) можливостями професійного розвитку."}
+  - {id: B5_Q4, block: B5, scale: likert5, text: "Я маю доступ до навчання, необхідного для моєї роботи."}
+  - {id: B5_Q5, block: B5, scale: likert5, text: "Я розумію можливості кар'єрного зростання в компанії."}
+  - {id: B5_Q6, block: B5, scale: likert5, text: "Я відчуваю, що компанія зацікавлена в моєму професійному розвитку."}
+  # Блок 6 (авторський блок, не валідована шкала)
+  - {id: B6_Q1, block: B6, scale: frequency5, text: "Як часто наприкінці робочого дня ви відчуваєте себе емоційно виснаженим(-ою)?"}
+  - {id: B6_Q2, block: B6, scale: frequency5, text: "Як часто вам складно знайти сили для початку робочого дня?"}
+  - {id: B6_Q3, block: B6, scale: frequency5, text: "Як часто робота викликає у вас відчуття напруження?"}
+  - {id: B6_Q4, block: B6, scale: frequency5, text: "Як часто ви відчуваєте, що робота забирає більше енергії, ніж ви можете відновити?"}
+  - {id: B6_Q5, block: B6, scale: frequency5, text: "Чи відчуваєте ви емоційну втому навіть після вихідних?"}
+  # Блок 7
+  - {id: B7_Q1, block: B7, scale: quit_thoughts, text: "Чи замислювалися ви протягом останніх трьох місяців про звільнення з компанії?"}
+  - {id: B7_Q2, block: B7, scale: likert5, text: "Наскільки ймовірно, що ви продовжуватимете працювати в компанії протягом наступних 6 місяців?"}
+  - {id: B7_Q3, block: B7, scale: job_search, text: "Чи розглядаєте ви зараз інші пропозиції роботи?"}
+  - {id: B7_Q4, block: B7, scale: stay_factors, text: "Що могло б найбільше вплинути на ваше рішення залишитися в компанії? (до трьох варіантів)"}
+  - {id: B7_Q5, block: B7, scale: stay_factors, max_choices: 1, text: "Який фактор зараз найбільше впливає на ваше бажання залишатися або піти?"}
+  - {id: B7_Q5_COMMENT, block: B7, scale: text, comment_for: B7_Q5, text: "Пояснення до попереднього питання (необов'язково)."}
+  # Відкриті питання (можна пропустити)
+  - {id: OPEN_1, block: OPEN, scale: text, text: "Згадайте ситуацію, коли ви вперше серйозно замислилися про звільнення. Що тоді відбулося?"}
+  - {id: OPEN_2, block: OPEN, scale: text, text: "Що було головною причиною такого бажання?"}
+  - {id: OPEN_3, block: OPEN, scale: text, text: "Чи був це одноразовий випадок, чи проблема накопичувалася протягом певного часу?"}
+  - {id: OPEN_4, block: OPEN, scale: text, text: "Що найбільше впливало на ваше емоційне виснаження?"}
+  - {id: OPEN_5, block: OPEN, scale: text, text: "Що могло б змінити ситуацію на краще?"}
+  - {id: OPEN_6, block: OPEN, scale: text, text: "Що зрештою вплинуло на ваше рішення залишитися або звільнитися?"}
+  - {id: OPEN_7, block: OPEN, scale: text, text: "Чи змінилася ситуація з того моменту? Якщо так, то що саме змінилося?"}
+  - {id: OPEN_8, block: OPEN, scale: text, text: "Опишіть, як ви зараз почуваєтеся на роботі. Що на це впливає найбільше?"}
+
+# ---------------------------------------------------------------------------
+# Індекси (ТЗ §7). Значення 0–100.
+#   mean:      середнє нормалізованих відповідей (ТЗ §7.2)
+#   weighted:  зважене середнє пунктів; ваги перенормовуються на валідні пункти
+#   composite: зважена сума інших індексів (ТЗ §7.3)
+# Якщо частка валідних пунктів < min_valid_ratio → статус «Недостатньо даних», значення NULL.
+# ---------------------------------------------------------------------------
+min_valid_ratio: 0.66   # A1, підтверджено 2026-12-06
+
+indices:
+  task:
+    title: "Задоволеність завданнями"
+    kind: mean
+    direction: higher_is_better
+    items: [B2_Q1, B2_Q2, B2_Q3, B2_Q4, B2_Q5]
+  workload:
+    title: "Комфортність навантаження"
+    kind: mean
+    direction: higher_is_better
+    items: [B3_Q1, B3_Q2, B3_Q3, B3_Q4]          # A7
+  recovery:
+    title: "Можливість відновлення"
+    kind: mean
+    direction: higher_is_better
+    items: [B3_Q5, B3_Q6]                        # A7
+  manager:
+    title: "Взаємодія з менеджером"
+    kind: mean
+    direction: higher_is_better
+    items: [B4_Q1, B4_Q2, B4_Q3, B4_Q4]
+  team:
+    title: "Взаємодія з командою"
+    kind: mean
+    direction: higher_is_better
+    items: [B4_Q5, B4_Q6, B4_Q7]
+  compensation:
+    title: "Задоволеність компенсацією"
+    kind: mean
+    direction: higher_is_better
+    items: [B5_Q1, B5_Q2]
+  development:
+    title: "Задоволеність розвитком"
+    kind: mean
+    direction: higher_is_better
+    items: [B5_Q3, B5_Q4, B5_Q5, B5_Q6, B2_Q6]   # A6
+  engagement:
+    title: "Індекс залученості"
+    kind: composite
+    direction: higher_is_better
+    preliminary: true                            # A2: ваги не валідовані
+    min_components: 4                            # A9
+    partial_status: unreliable
+    components:
+      task: 0.1667
+      workload: 0.1667
+      manager: 0.1667
+      team: 0.1667
+      compensation: 0.1666
+      development: 0.1666
+  burnout:
+    title: "Ризик вигорання"
+    kind: mean
+    direction: lower_is_better
+    risk: true
+    items: [B6_Q1, B6_Q2, B6_Q3, B6_Q4, B6_Q5]
+  attrition_intent:
+    title: "Індикатор наміру звільнитися"
+    note: "Поточний індикатор наміру, а не прогноз фактичного відтоку (ТЗ §7.5)."
+    kind: weighted
+    direction: lower_is_better
+    risk: true
+    preliminary: true                            # A3
+    items:
+      - {question: B7_Q1, weight: 0.4}
+      - {question: B7_Q2, weight: 0.3, reverse: true}
+      - {question: B7_Q3, weight: 0.3}
+
+# ---------------------------------------------------------------------------
+# Рівні ризику (ТЗ §7.6) для індексів з risk: true. Інтервали [min, max), останній — [min, 100].
+# Цілі значення: 0–33 низький, 34–66 середній, 67–100 високий. A8.
+# «Критичний» передбачено, але вимкнено; щоб увімкнути, звузьте max рівня high.
+# ---------------------------------------------------------------------------
+risk_levels:
+  preliminary: true
+  levels:
+    - {code: low, label: "Низький", min: 0, max: 34, color: green, enabled: true}
+    - {code: medium, label: "Середній", min: 34, max: 67, color: yellow, enabled: true}
+    - {code: high, label: "Високий", min: 67, max: 100, color: red, enabled: true}
+    - {code: critical, label: "Критичний", min: 85, max: 100, color: darkred, enabled: false}
+
+problem_threshold: 50   # A4: домен higher_is_better нижче порогу → проблемна сфера
+
+# ---------------------------------------------------------------------------
+# Динаміка (ТЗ §8)
+# ---------------------------------------------------------------------------
+dynamics:
+  threshold_pp: 5                 # корисна зміна > 5 в. п. → зелений, < −5 → червоний, інакше жовтий
+  colors: {improved: green, worsened: red, stable: yellow}
+  no_previous_label: "Немає попередніх даних"
+  min_group_size: 5               # n < порогу → порівняння і агрегати команди не показуються
+  max_composition_change: 0.5     # A5
+
+# ---------------------------------------------------------------------------
+# Довідник факторів ризику (ТЗ §9.1)
+# ---------------------------------------------------------------------------
+factors:
+  - {code: workload, label: "Робоче навантаження"}
+  - {code: manager, label: "Взаємодія з менеджером"}
+  - {code: team, label: "Взаємодія з командою"}
+  - {code: compensation, label: "Компенсація"}
+  - {code: no_development, label: "Відсутність професійного розвитку"}
+  - {code: no_career, label: "Відсутність кар'єрних перспектив"}
+  - {code: uninteresting_tasks, label: "Нецікаві або невідповідні завдання"}
+  - {code: low_autonomy, label: "Недостатня автономність"}
+  - {code: no_recognition, label: "Відсутність визнання"}
+  - {code: org_changes, label: "Організаційні зміни"}
+  - {code: unclear_expectations, label: "Невизначеність очікувань"}
+  - {code: lack_resources, label: "Недостатність ресурсів"}
+  - {code: work_life_balance, label: "Відсутність балансу роботи та особистого життя"}
+  - {code: emotional_exhaustion, label: "Емоційне виснаження"}
+  - {code: other, label: "Інші причини"}
+
+# Проблемний домен (нижче problem_threshold, а для burnout — рівень high) → фактори довідника.
+# Це індикатор проблемної сфери, а не доказ провини конкретної особи (ТЗ §5.5).
+index_factor_map:
+  task: [uninteresting_tasks]
+  workload: [workload, lack_resources]
+  recovery: [work_life_balance]
+  manager: [manager]
+  team: [team]
+  compensation: [compensation]
+  development: [no_development, no_career]
+  burnout: [emotional_exhaustion]

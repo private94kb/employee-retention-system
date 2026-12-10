@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
     config_dir: Path = PROJECT_ROOT / "config"
-    methodology_version: str = "v2"
+    methodology_version: str = "v3"
 
     min_group_size: int = Field(default=5, ge=2)
     max_upload_mb: int = Field(default=20, ge=1)
